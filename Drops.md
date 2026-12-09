@@ -261,7 +261,8 @@ Streamlit UI のレンダリングパフォーマンスを向上させ、大容�
 | **Drop 19** | **AI安定化・チャンク最適化**<br>(前回完了) | **モデル別チャンク分割サイズ動的切替 & 503 指数バックオフ強化 & 0秒表示修正**<br>一人語りチャンクをモデル別に切替（`3.5-transcribe`: 45分 / `3.6-flash` 等汎用系: 25分）、フォールバック時自動サブ分割、4秒➔8秒リトライ（計3回試行）、`format_duration(0)` 是正 | **長尺時の HTTP 503 回避、フォールバック時の上限超過防止、進捗表示の正確化** | 完了 |
 | **Drop 20** | **実態照合・データ整合**<br>(前回完了) | **ローカル Output 実態スキャン & Unicode 正規化照合対応 (NFD/NFKC/全角記号吸収)**<br>`build_local_output_index` / `canonical_filename_key` 導入、`find_output_file` 強化、タブ1一覧判定・タブ3アーカイブ統合・検索の横展開修正 | **NFD濁点分離・全角記号ファイルの100%検出（音声/要約の有無をディスク実態と完全一致）、一覧走査のO(N)化** | 完了 |
 | **Drop 21** | **UI安定化・品質ゲート**<br>(前回完了) | **Streamlit `download_button` / `text_area` の一意 `key` 明示化 & AST 重複防止テスト追加**<br>タブ1処理結果プレビュー（4箇所）およびタブ3アーカイブ閲覧（4箇所）の全 `st.download_button` と `st.text_area` へ一意キーを設定し、AST 回帰テストを追加 | **要約実行直後の `StreamlitDuplicateElementId` 例外解消（衝突 0 件）** | 完了 |
-| **Drop 22** | **UI操作性・状態管理修正**<br>(最新完了) | **`st.data_editor` 入力書き戻し廃止・バージョン付きキー管理による1回目クリック即実行対応**<br>手動選択時の `select_state_key` 書き戻しを削除、クイック選択連動バージョンキーと実行ボタン一意 `key` 設定、`st.rerun()` 実行条件見直し、AppTest 回帰テスト整備 | **チェックボックス選択後の初回クリック空振り解消（1回目でダウンロード・文字起こし実行）** | 完了 |
+| **Drop 22** | **UI操作性・状態管理修正**<br>(前回完了) | **`st.data_editor` 入力書き戻し廃止・バージョン付きキー管理による1回目クリック即実行対応**<br>手動選択時の `select_state_key` 書き戻しを削除、クイック選択連動バージョンキーと実行ボタン一意 `key` 設定、`st.rerun()` 実行条件見直し、AppTest 回帰テスト整備 | **チェックボックス選択後の初回クリック空振り解消（1回目でダウンロード・文字起こし実行）** | 完了 |
+| **Drop 23** | **出力品質・フォーマット統一**<br>(最新完了) | **全モデル共通の文字起こしスタイル統一パイプライン実装**<br>`Source/audio_chunker.py` に `normalize_transcript_style()` / `format_whisper_segments()` を新設し、Gemini 全モデルおよび Whisper の出力を `[MM:SS] [話者X (名前)]: ...` + 空行1行 (`\n\n`) 基準へ自動統一 | **モデル・チャンクをまたいだ書式揺れ（空行有無・全角記号・タイムスタンプ逆順・Whisper時刻欠落）の解消** | 完了 |
 
 ---
 
@@ -454,4 +455,13 @@ URL のクエリパラメータに API キー（`?key=...`）を含めてリク�
   - **バージョン付きキー管理 & 一意 `key` 明示**: クイック選択 4 ボタン（`q_latest_*`, `q_unproc_*`, `q_all_*`, `q_clear_*`）押下時のみ `editor_ver_key` をインクリメントして選択反映し、`btn_audio_only_*` / `btn_summarize_*` に一意キーを付与。
   - **`st.rerun()` 条件見直し**: 全件スキップまたはエラーのみ発生時（`success_count == 0` / `dl_count == 0`）に無条件 `st.rerun()` を行わず、`st.status` の詳細ログが消えないように改善。
   - **回帰テスト整備**: `tests/test_ui_selection_flow.py`（3件）を新設し、`AppTest` による手動選択・クイック選択それぞれの1回目クリック発火を確認。
+
+### 【Drop 23】全モデル共通の文字起こしスタイル統一パイプライン実装
+使用する文字起こしモデル（Gemini 3.8 / 3.6 / 3.5-transcribe / lite 系、ローカル Whisper）および長尺分割チャンクを問わず、文字起こしテキスト（`.txt`）の書式を `20261126_51._苦手なことへの向き合い方について.txt`（前半パート）準拠のスタイルへ自動統一する決定論的後処理パイプラインを実装。
+
+- **実装ファイル**: `Source/audio_chunker.py`, `app.py`, `download_and_summarize.py`, `tests/test_transcript_style.py`, `AGENTS.md`, `Drops.md`
+- **成果**:
+  - **決定論的スタイル正規化**: `normalize_transcript_style()` により、NFKC 正規化、コードフェンス・前置き文除去、太字装飾除去、2桁ゼロ埋め `[MM:SS]`（または `[HH:MM:SS]`）統一、全角括弧/コロン・タイムスタンプ逆順補正、および全ブロック間の空行1行（`\n\n`）統一を実施。タイムスタンプ無しの生テキスト出力時も捏造を行わず段落間空行のみ統一（追加フォールバックAPI消費なし）。
+  - **Whisper 出力対応**: `format_whisper_segments()` を追加し、Web UI・CLI ともに Whisper の `segments` からタイムスタンプ付き空行区切りテキストを生成。
+  - **プロンプト強化 & 回帰テスト**: `build_chunk_prompt()` に空行・コードブロック禁止指示を明記し、`tests/test_transcript_style.py`（6テスト）を整備。
 

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 
 # Windows文字コード安全保護
@@ -231,6 +232,7 @@ def build_chunk_prompt(
             "2. おおよそのタイムスタンプ（例: [00:15]）を話題や段落の区切りごとに付与してください（この音声区間の開始位置からの相対時間で記述してください）。\n"
             "3. 発言内容を要約・省略せず、忠実に漏れなく書き起こしてください。\n"
             "4. 【リピートループ禁止】同一単語やフレーズの異常な繰り返し（リピートループ・幻覚）は絶対に避けてください。言い淀みは自然に整形してください。\n"
+            "5. 【出力フォーマット統一】各発言（または各段落）の間には必ず 1 行の空行を入れてください。前置き文（例: 『以下が文字起こしです』）や Markdown のコードブロック（```）は出力せず、本文のみを出力してください。\n"
         )
         return prompt
 
@@ -277,5 +279,163 @@ def build_chunk_prompt(
         "2. おおよそのタイムスタンプ（例: [00:15]）を各発言行に付与してください（この音声区間の開始位置からの相対時間で記述してください）。\n"
         "3. 会話内容を要約・省略せず、発言内容を忠実に漏れなく書き起こしてください。\n"
         "4. 【リピートループ禁止】同一単語やフレーズの異常な繰り返し（リピートループ・幻覚）は絶対に避けてください。言い淀みは自然に整形してください。\n"
+        "5. 【出力フォーマット統一】各発言（または各段落）の間には必ず 1 行の空行を入れてください。前置き文（例: 『以下が文字起こしです』）や Markdown のコードブロック（```）は出力せず、本文のみを出力してください。\n"
     )
     return prompt
+
+
+def _format_ts_token(ts_raw: str) -> str:
+    """M:SS / MM:SS / H:MM:SS 形式を 2桁ゼロ埋め [MM:SS] または [HH:MM:SS] に正規化"""
+    parts = ts_raw.strip().split(":")
+    try:
+        if len(parts) == 2:
+            m, s = int(parts[0]), int(parts[1])
+            total = m * 60 + s
+        elif len(parts) == 3:
+            h, m, s = int(parts[0]), int(parts[1]), int(parts[2])
+            total = h * 3600 + m * 60 + s
+        else:
+            return f"[{ts_raw.strip()}]"
+    except ValueError:
+        return f"[{ts_raw.strip()}]"
+
+    nm, ns = divmod(total, 60)
+    nh, nm = divmod(nm, 60)
+    if nh > 0:
+        return f"[{nh:02d}:{nm:02d}:{ns:02d}]"
+    return f"[{nm:02d}:{ns:02d}]"
+
+
+def _format_speaker_label(raw_label: str) -> str:
+    """話者ラベル表記揺れを [話者X (名前)] または [話者X] へ統一"""
+    cleaned = re.sub(r"\s+", " ", raw_label.strip())
+    m = re.match(r"^話者\s*(\d+)(?:\s*\(([^)]+)\))?$", cleaned)
+    if not m:
+        return f"[{cleaned}]"
+    num = m.group(1)
+    name = (m.group(2) or "").strip()
+    if name:
+        return f"[話者{num} ({name})]"
+    return f"[話者{num}]"
+
+
+def normalize_transcript_style(text: str, is_monologue: bool = False) -> str:
+    """
+    モデル・実行経路を問わず文字起こしテキストのスタイルを標準フォーマットへ統一する。
+    - 対談 (`is_monologue=False`): `[MM:SS] [話者X (名前)]: 発言内容`
+    - 単独 (`is_monologue=True`): `[MM:SS] 発言内容`
+    - タイムスタンプ無し生テキスト出力時はタイムスタンプを捏造せず段落間空行のみ統一。
+    - 全ブロック間を空行1行 (`\\n\\n`) で結合する。
+    """
+    if not text or not text.strip():
+        return ""
+
+    normalized = unicodedata.normalize("NFKC", text)
+    normalized = normalized.replace("\xa0", " ").replace("\u200b", "")
+    normalized = normalized.replace("\r\n", "\n").replace("\r", "\n")
+
+    preamble_re = re.compile(
+        r"^(?:以下(?:は|が).*文字起こし.*[:：]?|承知(?:いた)?しました[。！]?)$"
+    )
+    pat_ts_spk = re.compile(
+        r"^\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?\s*\[?(話者\s*\d+(?:\s*\([^)\]]+\))?)\]?\s*:\s*(.*)$"
+    )
+    pat_spk_ts = re.compile(
+        r"^\[?(話者\s*\d+(?:\s*\([^)\]]+\))?)\]?\s*:?\s*\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?\s*:?\s*(.*)$"
+    )
+    pat_ts_named = re.compile(
+        r"^\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?\s*\[([^\]\d][^\]]*)\]\s*:\s*(.*)$"
+    )
+    pat_ts_only = re.compile(
+        r"^\[?(\d{1,2}:\d{2}(?::\d{2})?)\]?\s*[:\-]?\s*(.*)$"
+    )
+    pat_spk_only = re.compile(
+        r"^\[?(話者\s*\d+(?:\s*\([^)\]]+\))?)\]?\s*:\s*(.*)$"
+    )
+
+    normalized_lines: list[str] = []
+    for raw_line in normalized.split("\n"):
+        line = re.sub(r"[ \t]+", " ", raw_line).strip()
+        if not line:
+            continue
+        if line.startswith("```"):
+            continue
+        if not normalized_lines and preamble_re.match(line):
+            continue
+
+        # 行頭の箇条書きプレフィックスを除去
+        line = re.sub(r"^[-*•]\s+", "", line).strip()
+        # タイムスタンプ・話者ラベル周辺の太字マークダウン装飾 (**) を除去
+        line = re.sub(
+            r"\*\*(\[?\d{1,2}:\d{2}(?::\d{2})?\]?|\[?話者\s*\d+[^*\]]*\]?:?)\*\*",
+            r"\1",
+            line,
+        )
+        line = re.sub(r"^\*\*(\[?(?:\d{1,2}:\d{2}|話者))", r"\1", line)
+        line = re.sub(r":\*\*\s*", ": ", line)
+        line = re.sub(r"\s+", " ", line).strip()
+
+        m1 = pat_ts_spk.match(line)
+        if m1:
+            ts, spk, body = m1.group(1), m1.group(2), m1.group(3).strip()
+            ts_tok = _format_ts_token(ts)
+            if is_monologue:
+                normalized_lines.append(f"{ts_tok} {body}".strip())
+            else:
+                normalized_lines.append(f"{ts_tok} {_format_speaker_label(spk)}: {body}".strip())
+            continue
+
+        m2 = pat_spk_ts.match(line)
+        if m2:
+            spk, ts, body = m2.group(1), m2.group(2), m2.group(3).strip()
+            ts_tok = _format_ts_token(ts)
+            if is_monologue:
+                normalized_lines.append(f"{ts_tok} {body}".strip())
+            else:
+                normalized_lines.append(f"{ts_tok} {_format_speaker_label(spk)}: {body}".strip())
+            continue
+
+        if not is_monologue:
+            m3 = pat_ts_named.match(line)
+            if m3:
+                ts, name, body = m3.group(1), m3.group(2).strip(), m3.group(3).strip()
+                normalized_lines.append(f"{_format_ts_token(ts)} [{name}]: {body}".strip())
+                continue
+
+        m4 = pat_ts_only.match(line)
+        if m4:
+            ts, body = m4.group(1), m4.group(2).strip()
+            normalized_lines.append(f"{_format_ts_token(ts)} {body}".strip())
+            continue
+
+        if not is_monologue:
+            m5 = pat_spk_only.match(line)
+            if m5:
+                spk, body = m5.group(1), m5.group(2).strip()
+                normalized_lines.append(f"{_format_speaker_label(spk)}: {body}".strip())
+                continue
+
+        # タイムスタンプ・話者ラベル無しの生テキスト行（捏造せず本文のみ保持）
+        normalized_lines.append(line)
+
+    return "\n\n".join(normalized_lines)
+
+
+def format_whisper_segments(segments: list[dict]) -> str:
+    """Whisper の segments リストから [MM:SS] テキスト形式の文字起こし文字列を生成する"""
+    if not segments:
+        return ""
+    blocks: list[str] = []
+    for seg in segments:
+        if not isinstance(seg, dict):
+            continue
+        seg_text = re.sub(r"\s+", " ", str(seg.get("text", "") or "")).strip()
+        if not seg_text:
+            continue
+        start_sec = seg.get("start", 0.0) or 0.0
+        total_sec = max(0, int(start_sec))
+        nm, ns = divmod(total_sec, 60)
+        nh, nm = divmod(nm, 60)
+        ts_tok = f"[{nh:02d}:{nm:02d}:{ns:02d}]" if nh > 0 else f"[{nm:02d}:{ns:02d}]"
+        blocks.append(f"{ts_tok} {seg_text}")
+    return "\n\n".join(blocks)

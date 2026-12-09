@@ -41,6 +41,8 @@ from audio_chunker import (
     extract_speaker_profile_and_tail,
     adjust_timestamps,
     build_chunk_prompt,
+    normalize_transcript_style,
+    format_whisper_segments,
 )
 
 # 保存先・管理ファイル
@@ -718,7 +720,7 @@ def _transcribe_single_audio_file_with_gemini(
                         # リピートループ（異常な繰り返し）の検出
                         has_loop = bool(re.search(r'(.{2,30}?)\1{8,}', full_transcript))
                         if full_transcript and not has_loop:
-                            return full_transcript
+                            return normalize_transcript_style(full_transcript, is_monologue=is_monologue)
                         elif has_loop:
                             last_error = f"{try_model}: 異常な繰り返し（ループ）を検出しました"
                         else:
@@ -925,8 +927,8 @@ def transcribe_audio_with_gemini(
             except Exception:
                 pass
 
-    # シームレスに結合
-    full_transcript = "\n\n".join(transcripts).strip()
+    # シームレスに結合し、全チャンク・全モデルのスタイルを最終統一
+    full_transcript = normalize_transcript_style("\n\n".join(transcripts), is_monologue=is_monologue)
     return full_transcript
 
 
@@ -1056,7 +1058,10 @@ def execute_episode_pipeline(
         # Whisper 文字起こし
         st.write(f"🎙️ **ステップ 2/3: Whisper ({model_size}) で文字起こし中...** (長尺音声の場合は数分かかります)")
         model = load_whisper_model(model_size)
-        transcript_text, _ = transcribe_audio(model, audio_path, "auto")
+        transcript_text, segments = transcribe_audio(model, audio_path, "auto")
+        if segments:
+            transcript_text = format_whisper_segments(segments)
+        transcript_text = normalize_transcript_style(transcript_text, is_monologue=True)
 
     txt_path.write_text(transcript_text, encoding="utf-8")
     st.write(f"✅ 文字起こし完了: `{txt_path.name}` ({len(transcript_text):,} 文字)")
