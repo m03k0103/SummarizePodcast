@@ -32,6 +32,10 @@ from download_and_summarize_podcast import (
     load_whisper_model,
     transcribe_audio,
 )
+from audio_chunker import (
+    format_whisper_segments,
+    normalize_transcript_style,
+)
 
 PODCAST_PAGE_URL = "https://pocketcasts.com/podcast/behind-the-markets-podcast/13110350-be7f-0134-10a8-25324e2a541d"
 PODCAST_UUID = "13110350-be7f-0134-10a8-25324e2a541d"
@@ -196,7 +200,10 @@ def main() -> int:
     # Whisper 文字起こし
     print(f"Whisper ({args.model}) で文字起こし実行中...")
     model = load_whisper_model(args.model)
-    transcript_text, _ = transcribe_audio(model, audio_path, "auto")
+    transcript_text, segments = transcribe_audio(model, audio_path, "auto")
+    if segments:
+        transcript_text = format_whisper_segments(segments)
+    transcript_text = normalize_transcript_style(transcript_text, is_monologue=True)
 
     transcript_path = target_dir / f"{output_base_name}.txt"
     transcript_path.write_text(transcript_text, encoding="utf-8")
