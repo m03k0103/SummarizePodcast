@@ -2,3 +2,7 @@ openai-whisper
 streamlit
 google-generativeai
 requests
+sentencepiece
+soundfile
+scipy
+safetensors

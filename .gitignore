@@ -16,3 +16,4 @@ venv/
 
 # Output directory (Exclude generated transcripts & summaries from repository)
 Output/
+models/
