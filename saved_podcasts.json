@@ -22,5 +22,16 @@
     "url": "https://pocketcasts.com/podcast/%E3%81%91%E3%82%93%E3%81%99%E3%81%86%E3%82%B9%E3%83%94%E3%83%BC%E3%82%AF/31dd1420-7933-013f-aeb2-0e76ff9c8f21",
     "default_is_monologue": true,
     "language": "ja"
+  },
+  {
+    "name": "The Joe Rogan Experience",
+    "url": "https://pocketcasts.com/podcast/the-joe-rogan-experience/873e7420-042d-012e-f9a4-00163e1b201c",
+    "default_is_monologue": false,
+    "language": "en"
+  },
+  {
+    "name": "わたしとホンネ~モヤハレニュース会議~",
+    "url": "https://pocketcasts.com/podcast/%E3%82%8F%E3%81%9F%E3%81%97%E3%81%A8%E3%83%9B%E3%83%B3%E3%83%8D%E3%83%A2%E3%83%A4%E3%83%8F%E3%83%AC%E3%83%8B%E3%83%A5%E3%83%BC%E3%82%B9%E4%BC%9A%E8%AD%B0/ead46820-5f7e-013d-1994-0acc26574db2",
+    "default_is_monologue": false
   }
 ]
