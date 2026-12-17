@@ -4,10 +4,13 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
+import traceback
 import urllib.request
 from pathlib import Path
+import hashlib
 
 if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -40,6 +43,66 @@ from audio_chunker import (
     adjust_timestamps,
     build_chunk_prompt,
 )
+
+HAAS_MODEL_ID = "StudioYebisu-ship-it/Haas-ja-v1.0-Ternary"
+HAAS_MODEL_PATH = PROJECT_ROOT / "models" / "haas-ja-ternary.safetensors"
+
+
+@st.cache_resource(show_spinner=False)
+def load_haas_model(model_path: str):
+    import torch
+    from haas import Haas, inference_dtype
+
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    torch.set_num_threads(max(1, min(8, os.cpu_count() or 1)))
+    return Haas.load(model_path, device=device, dtype=inference_dtype(device))
+
+
+def ensure_haas_model() -> Path:
+    if HAAS_MODEL_PATH.exists() and HAAS_MODEL_PATH.stat().st_size == 174_627_045:
+        return HAAS_MODEL_PATH
+    HAAS_MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    url = f"https://huggingface.co/{HAAS_MODEL_ID}/resolve/main/haas-ja-ternary.safetensors"
+    temp_path = HAAS_MODEL_PATH.with_suffix(".safetensors.tmp")
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": "PodcastAISummarizer/1.0"})
+        with urllib.request.urlopen(request, timeout=300) as response, open(temp_path, "wb") as out:
+            shutil.copyfileobj(response, out)
+        if temp_path.stat().st_size != 174_627_045:
+            raise ValueError("Haas モデルのダウンロードサイズが一致しません。")
+        digest = hashlib.sha256(temp_path.read_bytes()).hexdigest()
+        if digest != "d213d05ce39b86a345ed165eec036d3620b040c0945ca66508297b98d3b5d84f":
+            raise ValueError("Haas モデルの SHA-256 検証に失敗しました。")
+        temp_path.replace(HAAS_MODEL_PATH)
+    except Exception:
+        if temp_path.exists():
+            temp_path.unlink()
+        raise
+    return HAAS_MODEL_PATH
+
+
+def transcribe_with_haas(audio_path: Path) -> str:
+    from haas import load_audio, segments
+
+    model_path = ensure_haas_model()
+    model = load_haas_model(str(model_path))
+    ffmpeg_path = find_ffmpeg()
+    if not ffmpeg_path:
+        raise RuntimeError("Haas の音声デコードには FFmpeg が必要です。FFmpeg のパスを確認してください。")
+    with tempfile.TemporaryDirectory(prefix="haas_asr_") as temp_dir:
+        wav_path = Path(temp_dir) / "audio.wav"
+        command = [ffmpeg_path, "-y", "-i", str(audio_path), "-ac", "1", "-ar", "16000", "-f", "wav", str(wav_path)]
+        subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        wave = load_audio(str(wav_path))
+    duration = len(wave) / 16000
+    parts = list(segments(wave))
+    progress = st.progress(0, text="Haas で日本語音声を認識中...")
+    texts = []
+    for index, part in enumerate(parts, 1):
+        texts.append(model.transcribe([part])[0])
+        progress.progress(index / len(parts), text=f"Haas 文字起こし: {index}/{len(parts)} パート")
+    progress.empty()
+    return "".join(texts)
 
 # 保存先・管理ファイル
 OUTPUT_DIR = PROJECT_ROOT / "Output"
@@ -804,6 +867,9 @@ def execute_episode_pipeline(
             podcast_title=full_title,
             is_monologue=is_monologue
         )
+    elif asr_engine == "haas":
+        st.write("🎙️ **ステップ 2/3: Haas-ja-v1.0-Ternary で日本語文字起こし中...**")
+        transcript_text = transcribe_with_haas(audio_path)
     else:
         # FFmpeg 設定
         ffmpeg_path = find_ffmpeg()
@@ -882,7 +948,8 @@ asr_engine = st.sidebar.selectbox(
     "文字起こしエンジン",
     [
         "Gemini (マルチモーダル / 話者分離対応)",
-        "Whisper (ローカルモデル)"
+        "Whisper (ローカルモデル)",
+        "Haas-ja-v1.0-Ternary (日本語 / ローカル)"
     ],
     index=0,
     help="Gemini: 音声を直接Geminiに渡して話者分離付きで高速文字起こし / Whisper: PC上でローカル実行"
@@ -928,6 +995,17 @@ else:
 # --- メインエリア ---
 st.markdown('<div class="main-header">🎙️ Podcast AI Summarizer</div>', unsafe_allow_html=True)
 st.markdown('<div class="sub-header">任意のポッドキャストを自動監視 ➔ ダウンロード ➔ Whisper 文字起こし ➔ AI 日英要約</div>', unsafe_allow_html=True)
+
+if "pipeline_errors" not in st.session_state:
+    st.session_state["pipeline_errors"] = []
+if st.session_state["pipeline_errors"]:
+    st.error(f"前回の処理で {len(st.session_state['pipeline_errors'])} 件のエラーが発生しました。詳細を確認してください。")
+    for error_record in reversed(st.session_state["pipeline_errors"]):
+        with st.expander(f"{error_record['title']} — {error_record['message'][:160]}"):
+            st.code(error_record["traceback"] or error_record["message"])
+    if st.button("エラー履歴を消去", key="clear_pipeline_errors"):
+        st.session_state["pipeline_errors"] = []
+        st.rerun()
 
 # ポッドキャスト選択・入力バー
 saved_podcasts = load_saved_podcasts()
@@ -1263,7 +1341,7 @@ with tab1:
                             llm_prov=llm_provider,
                             podcast_key=podcast_key,
                             is_latest=(s_idx == 0),
-                            asr_engine="gemini" if "Gemini" in asr_engine else "whisper",
+                            asr_engine="gemini" if "Gemini" in asr_engine else ("haas" if "Haas" in asr_engine else "whisper"),
                             gemini_key=gemini_key_input,
                             gemini_model=gemini_asr_model,
                             podcast_name=p_title,
@@ -1284,6 +1362,11 @@ with tab1:
                             "podcast_name": p_title
                         }
                     except Exception as e:
+                        st.session_state["pipeline_errors"].append({
+                            "title": t_title,
+                            "message": str(e),
+                            "traceback": traceback.format_exc(),
+                        })
                         st.error(f"❌ エピソード「{t_title}」の処理中にエラーが発生しました: {e}")
 
                 status.update(label=f"🎉 要約処理完了！（成功: {success_count} 件, スキップ: {skip_count} 件）", state="complete")
