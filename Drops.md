@@ -26,7 +26,7 @@
 | **Track [Performance]** | **メモリ・速度最適化**<br>(UIパフォーマンス) | **大容量音声のメモリ展開回避（オンデマンド化） & Whisper モデルキャッシュ**<br>`st.download_button` の毎回全量バイト読み込みを排除、Whisper モデルの `@st.cache_resource` 化、バッチ要約の高速化 | **UI再描画のラグ解消、メモリ消費量の大幅削減** | 中 | 構想 |
 | **Track [Architecture]** | **設計刷新**<br>(モジュール分割) | **コアパイプラインのモジュール抽出 & Web/CLI 責務分離**<br>`app.py`（約1,100行）に埋め込まれた Gemini 文字起こし・フィード取得を `Source/` に集約・共通化し、CLI と Web UI の両方から同一機能を利用可能化 | **コード重複の解消、CLIでのGemini文字起こし対応、保守性向上** | 中 | 構想 |
 | **Track [Data-Integrity]** | **データ整合性**<br>(履歴管理改善) | **エピソード処理履歴の複数GUID保持 & 後方互換性担保**<br>`processed_guids.json` を単一文字列から番組ごとのリスト/セット形式に拡張し、過去回要約時でも最新エピソードの監視ステータスが狂わないよう改善 | **履歴管理の不整合防止、バッチ処理との親和性向上** | 中 | 構想 |
-| **Track [Cleanup]** | **環境整備**<br>(クリーンアップ) | **依存パッケージ適正化 & テスト用一時ファイル整理**<br>`requirements.txt` から不要ライブラリ（`google-generativeai`, `requests`）を削除、`Output/` 配下のテスト用残骸ファイル（`test_*.mp3` 等）の安全な清掃 | **リポジトリの軽量化、アーカイブ一覧のノイズ根絶** | 低 | 構想 |
+| **Track [Cleanup]** | **環境整備・監査対応**<br>(依存整理・機密保護) | **未使用/`soundfile`(LGPL)依存排除・バージョン固定/ロック化・`.gitignore` `.env` 除外**<br>`Source/haas.py` の `scipy.io.wavfile` 移行、`requirements.txt` 8依存固定 & `requirements-lock.txt` 生成、`.env` 除外・`.env.example` 追加 | **LGPL推移依存の解消、環境再現性の確保、APIキー誤コミット防止** | 中 | **完了 (Drop 25)** |
 | **Track [Haas-ASR]** | **Haas-ja-v1.0-Ternary のローカル文字起こし対応** | **日本語 ASR モデルを既存エンジン選択肢に追加**<br>Hugging Face 配布の三値圧縮モデルをチェックサム検証付きで取得し、ローカル推論に接続 | **Gemini / Whisper に加え、日本語専用ローカル ASR を選択可能化** | 中 | **完了 (Drop 24)** |
 
 ---
@@ -285,8 +285,9 @@ Streamlit UI のレンダリングパフォーマンスを向上させ、大容�
 | **Drop 20** | **実態照合・データ整合**<br>(前回完了) | **ローカル Output 実態スキャン & Unicode 正規化照合対応 (NFD/NFKC/全角記号吸収)**<br>`build_local_output_index` / `canonical_filename_key` 導入、`find_output_file` 強化、タブ1一覧判定・タブ3アーカイブ統合・検索の横展開修正 | **NFD濁点分離・全角記号ファイルの100%検出（音声/要約の有無をディスク実態と完全一致）、一覧走査のO(N)化** | 完了 |
 | **Drop 21** | **UI安定化・品質ゲート**<br>(前回完了) | **Streamlit `download_button` / `text_area` の一意 `key` 明示化 & AST 重複防止テスト追加**<br>タブ1処理結果プレビュー（4箇所）およびタブ3アーカイブ閲覧（4箇所）の全 `st.download_button` と `st.text_area` へ一意キーを設定し、AST 回帰テストを追加 | **要約実行直後の `StreamlitDuplicateElementId` 例外解消（衝突 0 件）** | 完了 |
 | **Drop 22** | **UI操作性・状態管理修正**<br>(前回完了) | **`st.data_editor` 入力書き戻し廃止・バージョン付きキー管理による1回目クリック即実行対応**<br>手動選択時の `select_state_key` 書き戻しを削除、クイック選択連動バージョンキーと実行ボタン一意 `key` 設定、`st.rerun()` 実行条件見直し、AppTest 回帰テスト整備 | **チェックボックス選択後の初回クリック空振り解消（1回目でダウンロード・文字起こし実行）** | 完了 |
-| **Drop 23** | **出力品質・フォーマット統一**<br>(最新完了) | **全モデル共通の文字起こしスタイル統一パイプライン実装**<br>`Source/audio_chunker.py` に `normalize_transcript_style()` / `format_whisper_segments()` を新設し、Gemini 全モデルおよび Whisper の出力を `[MM:SS] [話者X (名前)]: ...` + 空行1行 (`\n\n`) 基準へ自動統一 | **モデル・チャンクをまたいだ書式揺れ（空行有無・全角記号・タイムスタンプ逆順・Whisper時刻欠落）の解消** | 完了 |
+| **Drop 23** | **出力品質・フォーマット統一**<br>(前回完了) | **全モデル共通の文字起こしスタイル統一パイプライン実装**<br>`Source/audio_chunker.py` に `normalize_transcript_style()` / `format_whisper_segments()` を新設し、Gemini 全モデルおよび Whisper の出力を `[MM:SS] [話者X (名前)]: ...` + 空行1行 (`\n\n`) 基準へ自動統一 | **モデル・チャンクをまたいだ書式揺れ（空行有無・全角記号・タイムスタンプ逆順・Whisper時刻欠落）の解消** | 完了 |
 | **Drop 24** | **機能追加**<br>(日本語ローカル ASR) | **Haas-ja-v1.0-Ternary を文字起こしエンジンに追加**<br>Hugging Face 配布の三値圧縮モデルをサイズ・SHA-256 検証後に取得し、FFmpeg 音声変換を介したローカル日本語推論を実装 | **Gemini クレジットを消費せず、日本語音声をローカル文字起こし可能化。実エピソードで文字起こしを確認** | 完了 |
+| **Drop 25** | **監査対応・環境整備**<br>(最新完了) | **`soundfile`(LGPL)排除・依存関係固定/ロック化・`.gitignore` `.env` 除外**<br>`Source/haas.py` の `load_audio()` を `scipy.io.wavfile` へ置換、`requirements.txt` から未使用（`google-generativeai`, `requests`）および `soundfile` を除外し直接依存 8 件を固定、`requirements-lock.txt`（55パッケージ）と `.env.example` を追加 | **LGPL (`libsndfile`) 推移依存の解消、依存バージョン再現性確保、`.env` 誤コミット防止** | 完了 |
 
 ---
 
@@ -511,4 +512,15 @@ Gemini や Whisper に加えて、Haas-ja-v1.0-Ternary をローカル ASR エ�
   3. モデル重みを初回に取得し、想定サイズと SHA-256 を検証して `models/` に保存。重みは Git 追跡対象外。
   4. FFmpeg で音声を 16 kHz モノラル WAV に変換して推論し、元の MP3 は保持。
   5. 実エピソードの文字起こしを確認。処理失敗時の例外と traceback を Streamlit 画面に保持する履歴表示を追加。
+
+### 【Drop 25】監査対応：`soundfile`(LGPL)排除・依存関係固定/ロック化・`.gitignore` `.env` 除外
+監査指摘事項に基づき、LGPL（`libsndfile`）推移依存の排除（案 A）、直接依存の整理とロック化、および `.env` ファイルの Git 除外設定を実施。
+
+- **実装ファイル**: `Source/haas.py`, `requirements.txt`, `requirements-lock.txt`, `.gitignore`, `.env.example`, `tests/test_audit_compliance.py`, `Drops.md`
+- **成果**:
+  1. `Source/haas.py` の `load_audio()` を `soundfile` から `scipy.io.wavfile` ＋ `numpy` 読み込み（uint8/整数PCM/float32 正規化・16kHz リサンプリング維持）へ置換し、Apache 2.0 改変注記を冒頭 docstring に追記。
+  2. `requirements.txt` から未使用の `google-generativeai`・`requests` および `soundfile` を削除し、直接 import されている 8 パッケージを稼働確認済みバージョン（`==`）で固定。
+  3. 推移依存を含む `requirements-lock.txt`（55 パッケージ、`soundfile`・`google-generativeai` ともに非含有）を生成。
+  4. `.gitignore` に `.env`, `.env.*`, `!.env.example` を追記し、プレースホルダーのみの `.env.example` を追加。
+  5. 回帰テスト `tests/test_audit_compliance.py`（3 テスト）を整備。
 

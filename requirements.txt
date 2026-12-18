@@ -1,8 +1,8 @@
-openai-whisper
-streamlit
-google-generativeai
-requests
-sentencepiece
-soundfile
-scipy
-safetensors
+openai-whisper==20250625
+streamlit==1.63.0
+pandas==3.0.5
+numpy==2.4.6
+torch==2.12.1
+sentencepiece==0.2.3
+scipy==1.18.1
+safetensors==0.8.0

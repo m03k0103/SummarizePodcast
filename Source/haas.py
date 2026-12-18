@@ -1,11 +1,11 @@
-"""Offline inference for Haas-ja-v1.0-Ternary."""
+"""Offline inference for Haas-ja-v1.0-Ternary. (Modified: load_audio uses scipy.io.wavfile instead of soundfile.)"""
 import argparse
 import math
 from pathlib import Path
 
 import numpy as np
 import sentencepiece as spm
-import soundfile as sf
+from scipy.io import wavfile
 import torch
 from torch.nn import functional as F
 
@@ -14,8 +14,15 @@ LAYERS = 24
 
 
 def load_audio(src):
-    array, sr = sf.read(src, dtype="float32", always_2d=True)
-    wave = array.mean(1)
+    sr, data = wavfile.read(str(src))
+    if np.issubdtype(data.dtype, np.integer):
+        if data.dtype == np.uint8:
+            array = (data.astype(np.float32) - 128.0) / 128.0
+        else:
+            array = data.astype(np.float32) / float(abs(np.iinfo(data.dtype).min))
+    else:
+        array = data.astype(np.float32, copy=False)
+    wave = array if array.ndim == 1 else array.mean(axis=1)
     if not len(wave) or not np.isfinite(wave).all():
         raise ValueError("Input audio is empty or invalid")
     if sr != 16000:
