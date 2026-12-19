@@ -3,7 +3,6 @@
 tests/test_gemini_models.py - Gemini モデル優先順位・フォールバック・50分制限ガードの単体テスト
 """
 
-import ast
 import sys
 import unittest
 from pathlib import Path
@@ -15,48 +14,15 @@ if str(SOURCE_DIR) not in sys.path:
     sys.path.insert(0, str(SOURCE_DIR))
 
 import download_and_summarize_podcast as dsp
-
-
-def _load_asr_model_helpers() -> dict:
-    """app.py から Streamlit UI 実行を伴わずに ASR モデル優先順位・分割ロジックを抽出"""
-    app_src = (PROJECT_ROOT / "app.py").read_text(encoding="utf-8")
-    tree = ast.parse(app_src)
-    target_names = {
-        "GEMINI_ASR_FALLBACK_ORDER",
-        "TRANSCRIBE_MAX_DURATION_SEC",
-        "GEMINI_MONOLOGUE_CHUNK_MINUTES",
-        "DEFAULT_MONOLOGUE_CHUNK_MINUTES",
-        "DIALOGUE_CHUNK_MINUTES",
-        "RESPLIT_MARGIN_SEC",
-        "RETRY_BACKOFF_DELAYS",
-    }
-    target_funcs = {
-        "build_asr_candidate_models",
-        "get_chunk_minutes_for_model",
-        "needs_fallback_resplit",
-        "format_duration",
-    }
-    selected_nodes = []
-    for node in tree.body:
-        if isinstance(node, ast.Assign):
-            for t in node.targets:
-                if isinstance(t, ast.Name) and t.id in target_names:
-                    selected_nodes.append(node)
-        elif isinstance(node, ast.FunctionDef) and node.name in target_funcs:
-            selected_nodes.append(node)
-
-    module = ast.Module(body=selected_nodes, type_ignores=[])
-    ns = {}
-    exec(compile(module, filename=str(PROJECT_ROOT / "app.py"), mode="exec"), ns)
-    return ns
+import gemini_asr
+import output_store
 
 
 class TestGeminiModelsPriority(unittest.TestCase):
     def test_asr_fallback_order_under_50_minutes(self):
         """50分未満の音声では 3.5-transcribe を3位に含む5段階順序になること"""
-        ns = _load_asr_model_helpers()
-        order = ns["GEMINI_ASR_FALLBACK_ORDER"]
-        build_fn = ns["build_asr_candidate_models"]
+        order = gemini_asr.GEMINI_ASR_FALLBACK_ORDER
+        build_fn = gemini_asr.build_asr_candidate_models
         expected = [
             "gemini-3.8-flash",
             "gemini-3.6-flash",
@@ -70,7 +36,7 @@ class TestGeminiModelsPriority(unittest.TestCase):
 
     def test_asr_fallback_order_50_minutes_or_more(self):
         """50分(3000秒)以上または長さ不明の音声では gemini-3.5-transcribe が除外されること"""
-        build_fn = _load_asr_model_helpers()["build_asr_candidate_models"]
+        build_fn = gemini_asr.build_asr_candidate_models
         expected_long = [
             "gemini-3.8-flash",
             "gemini-3.6-flash",
@@ -85,10 +51,13 @@ class TestGeminiModelsPriority(unittest.TestCase):
 
     def test_deprecated_3_5_flash_excluded_everywhere(self):
         """非推奨の gemini-3.5-flash がコード内のモデル一覧・フォールバックから除外されていること"""
-        app_src = (PROJECT_ROOT / "app.py").read_text(encoding="utf-8")
-        dsp_src = (SOURCE_DIR / "download_and_summarize_podcast.py").read_text(encoding="utf-8")
-        self.assertNotIn('"gemini-3.5-flash"', app_src)
-        self.assertNotIn('"gemini-3.5-flash"', dsp_src)
+        for path in (
+            PROJECT_ROOT / "app.py",
+            SOURCE_DIR / "gemini_asr.py",
+            SOURCE_DIR / "download_and_summarize_podcast.py",
+        ):
+            with self.subTest(file=path.name):
+                self.assertNotIn('"gemini-3.5-flash"', path.read_text(encoding="utf-8"))
 
     def test_summarize_with_llm_fallback_order(self):
         """要約用 LLM フォールバックが 3.8-flash -> 3.6-flash -> 3.5-flash-lite -> 3.1-flash-lite であること"""
@@ -119,7 +88,7 @@ class TestGeminiModelsPriority(unittest.TestCase):
 
     def test_chunk_minutes_by_model(self):
         """モデルおよび出演者構成(一人語り/対談)ごとの分割分数決定を検証"""
-        get_min = _load_asr_model_helpers()["get_chunk_minutes_for_model"]
+        get_min = gemini_asr.get_chunk_minutes_for_model
 
         # 一人語り (is_monologue=True)
         self.assertEqual(get_min("gemini-3.5-transcribe", True), 45)
@@ -142,7 +111,7 @@ class TestGeminiModelsPriority(unittest.TestCase):
 
     def test_needs_fallback_resplit(self):
         """フォールバック先モデルの上限超過時にサブ分割が必要と判定されるか検証"""
-        needs_resplit = _load_asr_model_helpers()["needs_fallback_resplit"]
+        needs_resplit = gemini_asr.needs_fallback_resplit
 
         # 一人語り 45分 (2700秒): 3.6/3.8 は再分割必要, 3.5-transcribe は不要
         self.assertTrue(needs_resplit("gemini-3.6-flash", 2700.0, True))
@@ -163,7 +132,7 @@ class TestGeminiModelsPriority(unittest.TestCase):
 
     def test_format_duration_zero_handling(self):
         """format_duration(0) が一覧では '不明'、開始時刻(allow_zero=True)では '0分00秒' となるか検証"""
-        fmt = _load_asr_model_helpers()["format_duration"]
+        fmt = output_store.format_duration
         self.assertEqual(fmt(0), "不明")
         self.assertEqual(fmt(0, allow_zero=True), "0分00秒")
         self.assertEqual(fmt(None, allow_zero=True), "不明")
@@ -171,8 +140,7 @@ class TestGeminiModelsPriority(unittest.TestCase):
 
     def test_retry_backoff_delays(self):
         """503/429 リトライ待機秒数が指数バックオフ (4, 8) に設定されているか検証"""
-        delays = _load_asr_model_helpers()["RETRY_BACKOFF_DELAYS"]
-        self.assertEqual(delays, (4, 8))
+        self.assertEqual(gemini_asr.RETRY_BACKOFF_DELAYS, (4, 8))
 
 
 if __name__ == "__main__":
