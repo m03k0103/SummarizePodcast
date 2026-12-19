@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 import urllib.request
 from pathlib import Path
@@ -62,6 +63,22 @@ def load_haas_model(model_path: str):
     return Haas.load(model_path, device=device, dtype=inference_dtype(device))
 
 
+@st.cache_resource(show_spinner=False)
+def get_cached_whisper_model(model_name: str):
+    return load_whisper_model(model_name)
+
+
+def compute_file_sha256(file_path: Path, chunk_size: int = 1024 * 1024) -> str:
+    hasher = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        while True:
+            chunk = f.read(chunk_size)
+            if not chunk:
+                break
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
 def ensure_haas_model() -> Path:
     if HAAS_MODEL_PATH.exists() and HAAS_MODEL_PATH.stat().st_size == 174_627_045:
         return HAAS_MODEL_PATH
@@ -74,7 +91,7 @@ def ensure_haas_model() -> Path:
             shutil.copyfileobj(response, out)
         if temp_path.stat().st_size != 174_627_045:
             raise ValueError("Haas モデルのダウンロードサイズが一致しません。")
-        digest = hashlib.sha256(temp_path.read_bytes()).hexdigest()
+        digest = compute_file_sha256(temp_path)
         if digest != "d213d05ce39b86a345ed165eec036d3620b040c0945ca66508297b98d3b5d84f":
             raise ValueError("Haas モデルの SHA-256 検証に失敗しました。")
         temp_path.replace(HAAS_MODEL_PATH)
@@ -451,30 +468,126 @@ def save_saved_podcasts(podcasts: list[dict]) -> None:
     PODCAST_LIST_FILE.write_text(json.dumps(podcasts, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def load_processed_guids() -> dict[str, str]:
-    """番組別またはGUID別の処理済み記録を取得"""
-    records = {}
+def _atomic_write_text(path: Path, content: str, retries: int = 3, delay_sec: float = 0.05) -> None:
+    """一時ファイル経由でアトミックにテキストファイルを保存（Windows一時ロック対策のリトライ付き）"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(path.parent),
+            delete=False,
+            suffix=".tmp",
+        ) as tmp_file:
+            tmp_file.write(content)
+            tmp_path = Path(tmp_file.name)
+        for attempt in range(retries):
+            try:
+                os.replace(tmp_path, path)
+                tmp_path = None
+                return
+            except PermissionError:
+                if attempt + 1 >= retries:
+                    raise
+                time.sleep(delay_sec)
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def _normalize_guid_entry(raw_val) -> dict[str, object]:
+    """単一文字列・リスト・辞書形式の GUID エントリを標準構造へ正規化"""
+    guids: list[str] = []
+    last_guid = ""
+
+    if isinstance(raw_val, str):
+        val = raw_val.strip()
+        if val:
+            guids.append(val)
+            last_guid = val
+    elif isinstance(raw_val, list):
+        for item in raw_val:
+            if isinstance(item, str):
+                val = item.strip()
+                if val and val not in guids:
+                    guids.append(val)
+        last_guid = guids[-1] if guids else ""
+    elif isinstance(raw_val, dict):
+        raw_list = raw_val.get("processed_guids")
+        if isinstance(raw_list, list):
+            for item in raw_list:
+                if isinstance(item, str):
+                    val = item.strip()
+                    if val and val not in guids:
+                        guids.append(val)
+        raw_last = raw_val.get("last_guid")
+        if isinstance(raw_last, str) and raw_last.strip():
+            last_guid = raw_last.strip()
+            if last_guid not in guids:
+                guids.append(last_guid)
+        elif guids:
+            last_guid = guids[-1]
+
+    return {"last_guid": last_guid, "processed_guids": guids}
+
+
+def load_processed_guids() -> dict[str, dict[str, object]]:
+    """番組別またはGUID別の処理済み記録を標準構造（last_guid / processed_guids）で取得"""
+    records: dict[str, dict[str, object]] = {}
     if PROCESSED_GUIDS_FILE.exists():
         try:
-            records = json.loads(PROCESSED_GUIDS_FILE.read_text(encoding="utf-8"))
+            raw_records = json.loads(PROCESSED_GUIDS_FILE.read_text(encoding="utf-8"))
         except Exception:
-            records = {}
-    
+            raw_records = {}
+        if isinstance(raw_records, dict):
+            for key, val in raw_records.items():
+                records[str(key)] = _normalize_guid_entry(val)
+
     # 既存の legacy txt があれば統合
     if LEGACY_GUID_FILE.exists():
         legacy_val = LEGACY_GUID_FILE.read_text(encoding="utf-8").strip()
-        if legacy_val and "legacy" not in records:
-            records["legacy"] = legacy_val
+        if legacy_val:
+            legacy_entry = _normalize_guid_entry(records.get("legacy"))
+            legacy_guids = legacy_entry["processed_guids"]
+            if legacy_val not in legacy_guids:
+                legacy_guids.append(legacy_val)
+            if not legacy_entry["last_guid"]:
+                legacy_entry["last_guid"] = legacy_val
+            records["legacy"] = legacy_entry
     return records
 
 
+def is_guid_recorded(records: dict, podcast_key: str, ep_guid: str) -> bool:
+    """指定エピソード GUID が該当番組（または legacy）の処理済み履歴に含まれるかを判定"""
+    clean_guid = (ep_guid or "").strip()
+    if not clean_guid:
+        return False
+    for key in [k for k in (podcast_key, "legacy") if k]:
+        entry = _normalize_guid_entry(records.get(key))
+        if clean_guid in entry["processed_guids"] or clean_guid == entry["last_guid"]:
+            return True
+    return False
+
+
 def save_processed_guid(podcast_key: str, guid: str) -> None:
-    """処理済みGUIDを保存"""
+    """処理済みGUIDを番組ごとの履歴リストへ重複なく追記し、アトミックに保存"""
+    clean_guid = (guid or "").strip()
+    if not clean_guid:
+        return
     records = load_processed_guids()
-    records[podcast_key] = guid.strip()
-    PROCESSED_GUIDS_FILE.write_text(json.dumps(records, ensure_ascii=False, indent=2), encoding="utf-8")
+    entry = _normalize_guid_entry(records.get(podcast_key))
+    guids = entry["processed_guids"]
+    if clean_guid not in guids:
+        guids.append(clean_guid)
+    entry["last_guid"] = clean_guid
+    records[podcast_key] = entry
+    _atomic_write_text(PROCESSED_GUIDS_FILE, json.dumps(records, ensure_ascii=False, indent=2))
     # レガシーファイルも互換性のため更新
-    LEGACY_GUID_FILE.write_text(guid.strip(), encoding="utf-8")
+    _atomic_write_text(LEGACY_GUID_FILE, clean_guid)
 
 
 def extract_podcast_uuid(url_or_uuid: str) -> str | None:
@@ -565,8 +678,7 @@ def is_episode_processed(ep_guid: str, ep_title: str, podcast_key: str = "", pod
 
     # 4. GUID チェック
     records = load_processed_guids()
-    last_guid = records.get(podcast_key) or records.get("legacy", "")
-    if ep_guid and ep_guid == last_guid:
+    if is_guid_recorded(records, podcast_key, ep_guid):
         return True
 
     return False
@@ -1123,7 +1235,7 @@ def execute_episode_pipeline(
 
         # Whisper 文字起こし
         st.write(f"🎙️ **ステップ 2/3: Whisper ({model_size}) で文字起こし中...** (長尺音声の場合は数分かかります)")
-        model = load_whisper_model(model_size)
+        model = get_cached_whisper_model(model_size)
         transcript_text, segments = transcribe_audio(model, audio_path, "auto")
         if segments:
             transcript_text = format_whisper_segments(segments)
@@ -1697,8 +1809,16 @@ with tab1:
                 af = find_output_file(result_data["base_name"], ".mp3", p_name)
                 if af and af.exists():
                     st.audio(str(af))
-                    with open(af, "rb") as f_bin:
-                        st.download_button("📥 音声ファイル (.mp3) をダウンロード", data=f_bin.read(), file_name=af.name, mime="audio/mpeg", key="res_dl_mp3")
+                    size_mb = af.stat().st_size / (1024 * 1024)
+                    st.caption(f"ローカル保存先: `{af}` ({size_mb:.1f} MB)")
+                    if st.checkbox("📥 MP3 ダウンロード用にファイルを読み込む", value=False, key=f"res_mp3_load_{af.name}"):
+                        st.download_button(
+                            "📥 音声ファイル (.mp3) をダウンロード",
+                            data=af.read_bytes(),
+                            file_name=af.name,
+                            mime="audio/mpeg",
+                            key="res_dl_mp3",
+                        )
                 else:
                     st.caption("ローカル音声ファイルがありません")
 
@@ -1841,8 +1961,16 @@ with tab3:
                     if "mp3" in rec:
                         mp3_f = rec["mp3"]
                         st.audio(str(mp3_f))
-                        with open(mp3_f, "rb") as af:
-                            st.download_button("📥 音声ファイル (.mp3) をダウンロード", data=af.read(), file_name=mp3_f.name, mime="audio/mpeg", key="arc_dl_mp3")
+                        size_mb = mp3_f.stat().st_size / (1024 * 1024)
+                        st.caption(f"ローカル保存先: `{mp3_f}` ({size_mb:.1f} MB)")
+                        if st.checkbox("📥 MP3 ダウンロード用にファイルを読み込む", value=False, key=f"arc_mp3_load_{mp3_f.name}"):
+                            st.download_button(
+                                "📥 音声ファイル (.mp3) をダウンロード",
+                                data=mp3_f.read_bytes(),
+                                file_name=mp3_f.name,
+                                mime="audio/mpeg",
+                                key="arc_dl_mp3",
+                            )
                     else:
                         st.caption("ローカル音声ファイルがありません")
 
