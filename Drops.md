@@ -26,7 +26,7 @@
 | **Track [Performance]** | **メモリ・速度最適化**<br>(UIパフォーマンス) | **MP3 ダウンロードのオンデマンド読込化、Haas SHA-256 検証のストリーミング化、Whisper モデルキャッシュ化**<br>`st.download_button` の毎回全量読み込み廃止（チェックボックス押下時読込）、1MB チャンク SHA-256 算出、`get_cached_whisper_model` の `@st.cache_resource` 化 | **再描画時の MP3 / モデル全量メモリ読み込み回避、Whisper モデル再ロード削減** | 中 | **完了 (Drop 26)** |
 | **Track [Architecture]** | **設計刷新**<br>(モジュール分割) | **Phase 2: `app.py` の責務分離と CLI 共通化**<br>`Source/output_store.py`, `Source/state_store.py`, `Source/gemini_asr.py`, `Source/pipeline.py` への抽出と、`download_and_summarize.py` の薄い CLI ラッパー化 | **`app.py` 1,976→826行（-1,150行）、CLI 244→113行、4モジュール Streamlit 非依存化、テスト直接 import 化** | 中 | **完了 (Drop 27)** |
 | **Track [Data-Integrity]** | **データ整合性**<br>(履歴管理改善) | **エピソード処理履歴の複数GUID保持・後方互換・アトミック書き込み**<br>`processed_guids.json` を番組ごとの `{"last_guid", "processed_guids"}` 形式へ拡張、旧単一文字列形式の自動正規化、`os.replace()` ベースのアトミック保存 | **過去回要約時の最新回 GUID 上書き防止、履歴ファイル破損リスク低減** | 中 | **完了 (Drop 26)** |
-| **Track [Core-Modularization]** | **コア整理・モジュール分割**<br>(Phase 3) | **`Source/download_and_summarize_podcast.py` の機能別分割、重複レガシースクリプト整理、`test_gemini_api.py` の `tests/` 統合**<br>LLM クライアント・要約/翻訳・メディア取得の分割、未使用スクリプトの整理、テスト配置の一本化 | **849行モノリスの保守性向上、テスト一括実行の対象統合** | 中 | 構想 (Phase 3) |
+| **Track [Core-Modularization]** | **コア整理・モジュール分割**<br>(Phase 3) | **`Source/download_and_summarize_podcast.py` の機能別分割、重複レガシースクリプト削除、`test_gemini_api.py` の `tests/` 統合**<br>`Source/media_utils.py`, `Source/llm_clients.py`, `Source/summarizer.py` へ分割し、重複 3 スクリプトを削除、テスト配置を一本化 | **1,001→257行（-74.3%）、テスト 50 件を一括実行統合** | 中 | **完了 (Drop 28)** |
 | **Track [Cleanup]** | **環境整備・監査対応**<br>(依存整理・機密保護) | **未使用/`soundfile`(LGPL)依存排除・バージョン固定/ロック化・`.gitignore` `.env` 除外**<br>`Source/haas.py` の `scipy.io.wavfile` 移行、`requirements.txt` 8依存固定 & `requirements-lock.txt` 生成、`.env` 除外・`.env.example` 追加 | **LGPL推移依存の解消、環境再現性の確保、APIキー誤コミット防止** | 中 | **完了 (Drop 25)** |
 | **Track [Haas-ASR]** | **Haas-ja-v1.0-Ternary のローカル文字起こし対応** | **日本語 ASR モデルを既存エンジン選択肢に追加**<br>Hugging Face 配布の三値圧縮モデルをチェックサム検証付きで取得し、ローカル推論に接続 | **Gemini / Whisper に加え、日本語専用ローカル ASR を選択可能化** | 中 | **完了 (Drop 24)** |
 
@@ -262,8 +262,8 @@ Streamlit UI の再描画時における大容量 MP3 バイナリの全量読�
 
 | ID | 分類 | 内容 | 対象ファイル | 状態 |
 |:---|:---:|:---|:---|:---:|
-| **TS-29** | モジュール分割・整理 | **`Source/download_and_summarize_podcast.py` の機能別分割 & 重複スクリプト整理**<br>LLM / 要約・翻訳 / メディア取得へ分割し、重複レガシースクリプトを整理 | `Source/download_and_summarize_podcast.py`<br>`Source/download_pocketcasts_mp3.py`<br>`Source/transcribe_mp3.py`<br>`Source/transcribe_with_faster_whisper.py` | 構想 (Phase 3) |
-| **TS-30** | テスト配置統一 | **`test_gemini_api.py` の `tests/` 配下への統合**<br>全単体テストを `python -m unittest discover tests -v` で一括実行可能化 | `test_gemini_api.py`<br>`tests/` | 構想 (Phase 3) |
+| **TS-29** | モジュール分割・整理 | **`Source/download_and_summarize_podcast.py` の機能別分割 & 重複スクリプト削除**<br>`media_utils` / `llm_clients` / `summarizer` へ分割し後方互換ファサード化、重複レガシー 3 スクリプトを削除 | `Source/download_and_summarize_podcast.py`<br>`Source/media_utils.py`<br>`Source/llm_clients.py`<br>`Source/summarizer.py` | 完了 (Drop 28) |
+| **TS-30** | テスト配置統一 | **`test_gemini_api.py` の `tests/` 配下への統合**<br>全単体テストを `python -m unittest discover tests -v` で一括実行可能化 | `tests/test_gemini_api.py`<br>`tests/` | 完了 (Drop 28) |
 
 ---
 
@@ -313,7 +313,8 @@ Streamlit UI の再描画時における大容量 MP3 バイナリの全量読�
 | **Drop 24** | **機能追加**<br>(日本語ローカル ASR) | **Haas-ja-v1.0-Ternary を文字起こしエンジンに追加**<br>Hugging Face 配布の三値圧縮モデルをサイズ・SHA-256 検証後に取得し、FFmpeg 音声変換を介したローカル日本語推論を実装 | **Gemini クレジットを消費せず、日本語音声をローカル文字起こし可能化。実エピソードで文字起こしを確認** | 完了 |
 | **Drop 25** | **監査対応・環境整備**<br>(前回完了) | **`soundfile`(LGPL)排除・依存関係固定/ロック化・`.gitignore` `.env` 除外**<br>`Source/haas.py` の `load_audio()` を `scipy.io.wavfile` へ置換、`requirements.txt` から未使用（`google-generativeai`, `requests`）および `soundfile` を除外し直接依存 8 件を固定、`requirements-lock.txt`（55パッケージ）と `.env.example` を追加 | **LGPL (`libsndfile`) 推移依存の解消、依存バージョン再現性確保、`.env` 誤コミット防止** | 完了 |
 | **Drop 26** | **リファクタリング・性能・整合性**<br>(前回完了) | **Phase 1: MP3 オンデマンド読込・SHA-256 ストリーミング・Whisper キャッシュ・複数 GUID 履歴**<br>`res_dl_mp3`/`arc_dl_mp3` をチェックボックス ON 時読込へ変更、`compute_file_sha256()`（1MB チャンク）導入、`get_cached_whisper_model()` の `@st.cache_resource` 化、`processed_guids.json` の複数保持・旧形式正規化・アトミック書き込み | **再描画時メモリ全量読込回避、Whisper 再ロード回避、過去回要約時の履歴上書き防止（テスト 43+1 件 PASS）** | 完了 |
-| **Drop 27** | **リファクタリング・設計刷新**<br>(最新完了) | **Phase 2: `app.py` 責務分離（4モジュール抽出） & CLI 共通化**<br>`Source/output_store.py`, `Source/state_store.py`, `Source/gemini_asr.py`, `Source/pipeline.py` を新設し進捗通知を `reporter` 抽象化。`download_and_summarize.py` を共通モジュール参照の薄い CLI（`--asr`/`--gemini-model`/`--monologue`/`--llm` 対応）へ統合し、テストを直接 import 化 | **`app.py` 1,976→826行（-58.2%）、CLI 244→113行（-53.7%）、テスト 46+1 件 PASS** | 完了 |
+| **Drop 27** | **リファクタリング・設計刷新**<br>(前回完了) | **Phase 2: `app.py` 責務分離（4モジュール抽出） & CLI 共通化**<br>`Source/output_store.py`, `Source/state_store.py`, `Source/gemini_asr.py`, `Source/pipeline.py` を新設し進捗通知を `reporter` 抽象化。`download_and_summarize.py` を共通モジュール参照の薄い CLI（`--asr`/`--gemini-model`/`--monologue`/`--llm` 対応）へ統合し、テストを直接 import 化 | **`app.py` 1,976→826行（-58.2%）、CLI 244→113行（-53.7%）、テスト 46+1 件 PASS** | 完了 |
+| **Drop 28** | **リファクタリング・コア整理**<br>(最新完了) | **Phase 3: コアモジュール 3 分割・重複レガシー削除・テスト配置統一**<br>`Source/download_and_summarize_podcast.py` を `media_utils.py` / `llm_clients.py` / `summarizer.py` へ分割（後方互換ファサード維持）、未使用 3 スクリプト削除、`test_gemini_api.py` を `tests/` 配下へ統合 | **1,001→257行（-74.3%）、レガシー 3 件削除、テスト 50 件一括 PASS** | 完了 |
 
 ---
 
@@ -570,4 +571,14 @@ Phase 1〜3 リファクタリング計画の Phase 1 として、`Track [Perfor
   2. **`app.py` の軽量化**: `1,976` 行 → `826` 行（-1,150 行、-58.2%）。`@st.cache_resource`（Haas/Whisper）、`@st.cache_data`（フィード取得）、`StreamlitReporter` のみ薄い連携層として保持。
   3. **CLI 共通化（TS-10）**: `download_and_summarize.py` を `244` 行 → `113` 行（-131 行、-53.7%）へ整理し、重複関数を削除。既存 `--force` / `--model` 互換を維持しつつ `--asr {whisper,gemini,haas}` / `--gemini-model` / `--monologue` / `--llm` を追加。
   4. **テスト整備・検証結果**: `tests/test_gemini_models.py`, `tests/test_local_file_matching.py`, `tests/test_phase1_refactor.py` を AST 抽出から直接 import へ移行し、`tests/test_phase2_architecture.py`（3 テスト）を追加。`python -m unittest discover tests -v`（46 テスト、4.846s）および `python test_gemini_api.py -v`（1 テスト、0.001s）が終了コード `0` で全件合格。
+
+### 【Drop 28】Phase 3 リファクタリング：コアモジュール分割・レガシー整理・テスト配置統一
+`Track [Core-Modularization]`（TS-29, TS-30）を実施。Phase 1〜3 のリファクタリング計画を完了。
+
+- **実装ファイル**: `Source/media_utils.py`, `Source/llm_clients.py`, `Source/summarizer.py`, `Source/download_and_summarize_podcast.py`, `tests/test_gemini_api.py`, `tests/test_gemini_models.py`, `tests/test_phase3_modularization.py`, `Drops.md`
+- **削除ファイル**: `Source/download_pocketcasts_mp3.py`, `Source/transcribe_mp3.py`, `Source/transcribe_with_faster_whisper.py`, `test_gemini_api.py`（ルート直下）
+- **成果**:
+  1. **機能別 3 分割（後方互換維持）**: `Source/download_and_summarize_podcast.py` を `1,001` 行 → `257` 行（-744 行、-74.3%）へ整理し、`Source/media_utils.py`（253行）、`Source/llm_clients.py`（209行）、`Source/summarizer.py`（411行）へ一方向依存で分割。ファサードから全公開シンボルを再エクスポートし既存 import 互換を維持。
+  2. **重複レガシースクリプト削除**: 他ファイルからの参照がない `download_pocketcasts_mp3.py`、`transcribe_mp3.py`、`transcribe_with_faster_whisper.py` を削除。
+  3. **テスト配置統一 & 検証結果**: ルート直下の `test_gemini_api.py` を `tests/test_gemini_api.py` へ統合し、`tests/test_phase3_modularization.py`（3 テスト）を追加。`python -m unittest discover tests -v` で **50 テスト**（4.806s、終了コード `0`）を一括実行・全件合格確認。
 

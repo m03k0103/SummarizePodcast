@@ -13,8 +13,8 @@ SOURCE_DIR = PROJECT_ROOT / "Source"
 if str(SOURCE_DIR) not in sys.path:
     sys.path.insert(0, str(SOURCE_DIR))
 
-import download_and_summarize_podcast as dsp
 import gemini_asr
+import llm_clients
 import output_store
 
 
@@ -54,6 +54,7 @@ class TestGeminiModelsPriority(unittest.TestCase):
         for path in (
             PROJECT_ROOT / "app.py",
             SOURCE_DIR / "gemini_asr.py",
+            SOURCE_DIR / "llm_clients.py",
             SOURCE_DIR / "download_and_summarize_podcast.py",
         ):
             with self.subTest(file=path.name):
@@ -67,9 +68,9 @@ class TestGeminiModelsPriority(unittest.TestCase):
             called_models.append(model)
             return ""  # 全失敗させてフォールバック順を全トレース
 
-        with patch.object(dsp, "call_gemini_api", side_effect=fake_call), \
+        with patch.object(llm_clients, "call_gemini_api", side_effect=fake_call), \
              patch("time.sleep", return_value=None):
-            dsp.summarize_with_llm(
+            llm_clients.summarize_with_llm(
                 text="Sample podcast transcript.",
                 target_language="ja",
                 provider="gemini",
