@@ -4,6 +4,7 @@ tests/test_phase2_architecture.py - Phase 2 (Drop 27) モジュール分離・CL
 """
 
 import ast
+import builtins
 import sys
 import tempfile
 import unittest
@@ -102,6 +103,81 @@ class TestPhase2Architecture(unittest.TestCase):
             self.assertTrue((out_dir / "20261220_テスト回.summary.ja.md").exists())
             self.assertFalse((out_dir / "20261220_テスト回.summary.en.md").exists())
             self.assertEqual(saved_calls, [("pod-test", "guid-test-123")])
+
+    def test_no_undefined_symbols_across_all_modules(self):
+        """app.py, download_and_summarize.py, Source/*.py に未定義シンボル参照がないことを AST 検査"""
+        builtin_names = set(dir(builtins)) | {
+            "__file__", "__name__", "__doc__", "__package__", "__spec__", "__all__"
+        }
+
+        def _collect_targets(target: ast.AST, defined: set[str]) -> None:
+            if isinstance(target, ast.Name):
+                defined.add(target.id)
+            elif isinstance(target, (ast.Tuple, ast.List)):
+                for elt in target.elts:
+                    _collect_targets(elt, defined)
+            elif isinstance(target, ast.Starred):
+                _collect_targets(target.value, defined)
+
+        targets = [
+            PROJECT_ROOT / "app.py",
+            PROJECT_ROOT / "download_and_summarize.py",
+            *sorted(SOURCE_DIR.glob("*.py")),
+        ]
+        for path in targets:
+            with self.subTest(file=path.name):
+                tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+                defined = set(builtin_names)
+                for node in ast.walk(tree):
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        defined.add(node.name)
+                        if hasattr(node, "args"):
+                            for arg in node.args.posonlyargs + node.args.args + node.args.kwonlyargs:
+                                defined.add(arg.arg)
+                            if node.args.vararg:
+                                defined.add(node.args.vararg.arg)
+                            if node.args.kwarg:
+                                defined.add(node.args.kwarg.arg)
+                    elif isinstance(node, ast.Import):
+                        for alias in node.names:
+                            defined.add(alias.asname or alias.name.split(".")[0])
+                    elif isinstance(node, ast.ImportFrom):
+                        for alias in node.names:
+                            if alias.name != "*":
+                                defined.add(alias.asname or alias.name)
+                    elif isinstance(node, ast.Assign):
+                        for t in node.targets:
+                            _collect_targets(t, defined)
+                    elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+                        _collect_targets(node.target, defined)
+                    elif isinstance(node, (ast.For, ast.AsyncFor)):
+                        _collect_targets(node.target, defined)
+                    elif isinstance(node, (ast.With, ast.AsyncWith)):
+                        for item in node.items:
+                            if item.optional_vars:
+                                _collect_targets(item.optional_vars, defined)
+                    elif isinstance(node, ast.ExceptHandler) and node.name:
+                        defined.add(node.name)
+                    elif isinstance(node, ast.comprehension):
+                        _collect_targets(node.target, defined)
+                    elif isinstance(node, ast.Lambda):
+                        for arg in node.args.posonlyargs + node.args.args + node.args.kwonlyargs:
+                            defined.add(arg.arg)
+                        if node.args.vararg:
+                            defined.add(node.args.vararg.arg)
+                        if node.args.kwarg:
+                            defined.add(node.args.kwarg.arg)
+                    elif isinstance(node, ast.NamedExpr):
+                        _collect_targets(node.target, defined)
+
+                undefined = sorted({
+                    (node.lineno, node.id)
+                    for node in ast.walk(tree)
+                    if isinstance(node, ast.Name)
+                    and isinstance(node.ctx, ast.Load)
+                    and node.id not in defined
+                })
+                self.assertEqual(undefined, [], f"{path.name} に未定義シンボル参照があります: {undefined}")
 
 
 if __name__ == "__main__":
