@@ -20,3 +20,10 @@ venv/
 # Output directory (Exclude generated transcripts & summaries from repository)
 Output/
 models/
+
+# Runtime state & local user settings
+.server_pid
+.server_port
+processed_guids.json
+last_processed_guid.txt
+saved_podcasts.json

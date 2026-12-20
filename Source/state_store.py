@@ -17,13 +17,15 @@ from download_and_summarize_podcast import (
     normalize_text,
 )
 from output_store import (
+    OUTPUT_DIR,
     find_output_file,
     format_date_ymd,
     sanitize_filename,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-PODCAST_LIST_FILE = PROJECT_ROOT / "saved_podcasts.json"
+PODCAST_LIST_FILE = OUTPUT_DIR / "saved_podcasts.json"
+LEGACY_PODCAST_LIST_FILE = PROJECT_ROOT / "saved_podcasts.json"
 PROCESSED_GUIDS_FILE = PROJECT_ROOT / "processed_guids.json"
 LEGACY_GUID_FILE = PROJECT_ROOT / "last_processed_guid.txt"
 
@@ -60,12 +62,19 @@ def _atomic_write_text(path: Path, content: str, retries: int = 3, delay_sec: fl
 
 
 def load_saved_podcasts(podcast_list_file: Path | None = None) -> list[dict]:
-    """登録済みポッドキャスト一覧を取得"""
+    """登録済みポッドキャスト一覧を取得（旧ルート配置が存在する場合は Output/saved_podcasts.json へ自動移行）"""
     list_file = podcast_list_file if podcast_list_file is not None else PODCAST_LIST_FILE
     podcasts = []
+    migrated_from_legacy = False
     if list_file.exists():
         try:
             podcasts = json.loads(list_file.read_text(encoding="utf-8"))
+        except Exception:
+            podcasts = []
+    elif podcast_list_file is None and LEGACY_PODCAST_LIST_FILE.exists():
+        try:
+            podcasts = json.loads(LEGACY_PODCAST_LIST_FILE.read_text(encoding="utf-8"))
+            migrated_from_legacy = bool(podcasts)
         except Exception:
             podcasts = []
     if not podcasts:
@@ -83,6 +92,8 @@ def load_saved_podcasts(podcast_list_file: Path | None = None) -> list[dict]:
                 p["default_is_monologue"] = False
             if "language" not in p:
                 p["language"] = "ja" if re.search(r"[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]", p.get("name", "")) else "en"
+        if migrated_from_legacy:
+            save_saved_podcasts(podcasts, podcast_list_file=list_file)
     return podcasts
 
 

@@ -115,6 +115,51 @@ class TestAuditCompliance(unittest.TestCase):
                 _, val = stripped.split("=", 1)
                 self.assertEqual(val.strip(), "", f".env.example に実値が含まれています: {line}")
 
+    def test_gitignore_excludes_runtime_state_and_podcast_list(self):
+        """.gitignore が実行時状態ファイルおよび saved_podcasts.json / Output/ を除外していること"""
+        gi_lines = [
+            line.strip()
+            for line in (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+        ]
+        for entry in (
+            ".server_pid",
+            ".server_port",
+            "processed_guids.json",
+            "last_processed_guid.txt",
+            "saved_podcasts.json",
+            "Output/",
+        ):
+            self.assertIn(entry, gi_lines, f".gitignore に '{entry}' が含まれていません")
+
+    def test_saved_podcasts_path_under_output_and_legacy_migration(self):
+        """PODCAST_LIST_FILE が Output/saved_podcasts.json であり、旧配置からの自動移行が動作すること"""
+        import json
+        from unittest.mock import patch
+
+        if str(PROJECT_ROOT / "Source") not in sys.path:
+            sys.path.insert(0, str(PROJECT_ROOT / "Source"))
+        import output_store
+        import state_store
+
+        self.assertEqual(state_store.PODCAST_LIST_FILE, output_store.OUTPUT_DIR / "saved_podcasts.json")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            new_path = tmp_root / "Output" / "saved_podcasts.json"
+            legacy_path = tmp_root / "saved_podcasts.json"
+            legacy_path.write_text(
+                json.dumps([{"name": "テスト番組", "url": "https://example.com/pod"}], ensure_ascii=False),
+                encoding="utf-8",
+            )
+            with patch.object(state_store, "PODCAST_LIST_FILE", new_path), \
+                 patch.object(state_store, "LEGACY_PODCAST_LIST_FILE", legacy_path):
+                loaded = state_store.load_saved_podcasts()
+
+            self.assertTrue(new_path.exists())
+            self.assertEqual(loaded[0]["name"], "テスト番組")
+            self.assertEqual(loaded[0]["language"], "ja")
+            self.assertFalse(loaded[0]["default_is_monologue"])
+
 
 if __name__ == "__main__":
     unittest.main()
