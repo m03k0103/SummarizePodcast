@@ -210,7 +210,7 @@ def execute_episode_pipeline(
     is_latest: bool = False,
     asr_engine: str = "gemini",
     gemini_key: str | None = None,
-    gemini_model: str = "gemini-3.8-flash",
+    gemini_model: str = "gemini-transcribe-1",
     podcast_name: str = "",
     is_monologue: bool = False,
     ep_published: str = "",

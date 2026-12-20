@@ -163,7 +163,7 @@ asr_engine = st.sidebar.selectbox(
 )
 
 whisper_model = "base"
-gemini_asr_model = "gemini-3.8-flash"
+gemini_asr_model = "gemini-transcribe-1"
 if asr_engine.startswith("Whisper"):
     whisper_model = st.sidebar.selectbox(
         "Whisper モデルサイズ",
@@ -175,14 +175,15 @@ else:
     model_choice = st.sidebar.selectbox(
         "Gemini モデル",
         [
-            "gemini-3.8-flash (第一選択 / 標準推奨)",
+            "gemini-transcribe-1 (第一選択 / 文字起こし専用・長尺対応)",
+            "gemini-3.8-flash (標準推奨 / 単独25分分割)",
             "gemini-3.6-flash (標準予備 / 単独25分分割)",
             "gemini-3.5-transcribe (短尺特化: 50分未満 / 単独45分分割)",
             "gemini-3.5-flash-lite (軽量 / 高枠)",
             "gemini-3.1-flash-lite (最終予備)"
         ],
         index=0,
-        help="音声認識および話者分離に使用するGeminiモデル（単独音声の標準分割サイズ: 3.5-transcribe は 45分、3.6 / 3.8 / lite系は 25分、複数人対談は全モデル 15分）"
+        help="音声認識および話者分離に使用するGeminiモデル（単独音声: gemini-transcribe-1 は分割なし、3.5-transcribe は 45分、3.6 / 3.8 / lite系は 25分。複数人対談: gemini-transcribe-1 は 14分、その他モデルは 15分）"
     )
     gemini_asr_model = model_choice.split()[0]
     if not gemini_key_input:

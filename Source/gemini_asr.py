@@ -70,19 +70,24 @@ class ConsoleReporter(NullReporter):
 
 
 GEMINI_ASR_FALLBACK_ORDER = [
+    "gemini-transcribe-1",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
     "gemini-3.5-transcribe",
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
 ]
-TRANSCRIBE_MAX_DURATION_SEC = 50 * 60  # 50分未満限定 (98,304トークン上限対策)
-GEMINI_MONOLOGUE_CHUNK_MINUTES = {
+TRANSCRIBE_MAX_DURATION_SEC = 50 * 60  # 50分未満限定 (gemini-3.5-transcribe の 98,304トークン上限対策)
+GEMINI_MONOLOGUE_CHUNK_MINUTES: dict[str, int | None] = {
+    "gemini-transcribe-1": None,  # 一人語りは分割なし
     "gemini-3.5-transcribe": 45,
     "gemini-3.6-flash": 25,
     "gemini-3.8-flash": 25,
     "gemini-3.5-flash-lite": 25,
     "gemini-3.1-flash-lite": 25,
+}
+GEMINI_DIALOGUE_CHUNK_MINUTES: dict[str, int] = {
+    "gemini-transcribe-1": 14,  # 話者分離ありは14分分割
 }
 DEFAULT_MONOLOGUE_CHUNK_MINUTES = 25
 DIALOGUE_CHUNK_MINUTES = 15
@@ -90,14 +95,16 @@ RESPLIT_MARGIN_SEC = 3 * 60  # split_audio_into_chunks の min_chunk_minutes=3 �
 RETRY_BACKOFF_DELAYS = (4, 8)  # 503/429 リトライ待機秒数（計3回試行）
 
 
-def get_chunk_minutes_for_model(model_name: str, is_monologue: bool) -> int:
-    """モデルと出演者構成に応じた標準チャンク分割分数（分）を返す"""
-    if not is_monologue:
-        return DIALOGUE_CHUNK_MINUTES
-    clean_model = (model_name or "gemini-3.8-flash").strip()
+def get_chunk_minutes_for_model(model_name: str, is_monologue: bool) -> int | None:
+    """モデルと出演者構成に応じた標準チャンク分割分数（分）を返す（None は分割なし）"""
+    clean_model = (model_name or "gemini-transcribe-1").strip()
     if clean_model.startswith("models/"):
         clean_model = clean_model[len("models/"):]
-    return GEMINI_MONOLOGUE_CHUNK_MINUTES.get(clean_model, DEFAULT_MONOLOGUE_CHUNK_MINUTES)
+    if not is_monologue:
+        return GEMINI_DIALOGUE_CHUNK_MINUTES.get(clean_model, DIALOGUE_CHUNK_MINUTES)
+    if clean_model in GEMINI_MONOLOGUE_CHUNK_MINUTES:
+        return GEMINI_MONOLOGUE_CHUNK_MINUTES[clean_model]
+    return DEFAULT_MONOLOGUE_CHUNK_MINUTES
 
 
 def needs_fallback_resplit(try_model: str, duration_sec: float | None, is_monologue: bool) -> bool:
@@ -105,12 +112,14 @@ def needs_fallback_resplit(try_model: str, duration_sec: float | None, is_monolo
     if duration_sec is None or duration_sec <= 0:
         return False
     target_min = get_chunk_minutes_for_model(try_model, is_monologue)
+    if target_min is None or target_min <= 0:
+        return False
     return duration_sec > (target_min * 60 + RESPLIT_MARGIN_SEC)
 
 
 def build_asr_candidate_models(selected_model: str, duration_sec: float | None = None) -> list[str]:
-    """音声尺(50分未満制限)と優先順位に基づきASR候補モデルリストを構築"""
-    clean_model = (selected_model or "gemini-3.8-flash").strip()
+    """音声尺(gemini-3.5-transcribe の50分未満制限)と優先順位に基づきASR候補モデルリストを構築"""
+    clean_model = (selected_model or "gemini-transcribe-1").strip()
     if clean_model.startswith("models/"):
         clean_model = clean_model[len("models/"):]
 
@@ -323,7 +332,7 @@ def _transcribe_single_audio_file_with_gemini(
 def transcribe_audio_with_gemini(
     audio_path: Path,
     api_key: str,
-    model_name: str = "gemini-3.8-flash",
+    model_name: str = "gemini-transcribe-1",
     podcast_title: str = "",
     chunk_minutes: int | None = None,
     is_monologue: bool = False,
@@ -333,8 +342,9 @@ def transcribe_audio_with_gemini(
 ) -> str:
     """
     Gemini Files REST API を用いて音声を文字起こし。
-    長尺音声はモデルおよび出演者構成に応じた分割分数（一人語り: gemini-3.5-transcribe は45分、
-    その他汎用モデルは25分 / 複数人対談: 15分）で自動チャンク分割し、前パートの文脈を引き継いで結合する。
+    長尺音声はモデルおよび出演者構成に応じた分割分数（一人語り: gemini-transcribe-1 は分割なし、
+    gemini-3.5-transcribe は45分、その他汎用モデルは25分 / 複数人対談: gemini-transcribe-1 は14分、
+    その他モデルは15分）で自動チャンク分割し、前パートの文脈を引き継いで結合する。
     """
     rep = reporter if reporter is not None else NullReporter()
 
@@ -349,9 +359,8 @@ def transcribe_audio_with_gemini(
         except Exception:
             duration_sec = 0.0
 
-    # 分割閾値以下、または ffmpeg 検出不能な場合は単一処理
-    threshold_sec = chunk_minutes * 60
-    if not ffmpeg_path or duration_sec <= threshold_sec:
+    # 分割なし指定、分割閾値以下、または ffmpeg 検出不能な場合は単一処理
+    if not ffmpeg_path or chunk_minutes is None or chunk_minutes <= 0 or duration_sec <= chunk_minutes * 60:
         prompt = build_chunk_prompt(
             podcast_title=podcast_title,
             chunk_index=1,
@@ -393,7 +402,7 @@ def transcribe_audio_with_gemini(
     chunks = split_audio_into_chunks(audio_path, ffmpeg_path, chunk_minutes=chunk_minutes)
     total_chunks = len(chunks)
     split_reason = "一人語りの文脈維持" if is_monologue else "話者分離の精度維持"
-    clean_display_model = (model_name or "gemini-3.8-flash").strip()
+    clean_display_model = (model_name or "gemini-transcribe-1").strip()
     if clean_display_model.startswith("models/"):
         clean_display_model = clean_display_model[len("models/"):]
     rep.info(

@@ -20,10 +20,11 @@ import output_store
 
 class TestGeminiModelsPriority(unittest.TestCase):
     def test_asr_fallback_order_under_50_minutes(self):
-        """50分未満の音声では 3.5-transcribe を3位に含む5段階順序になること"""
+        """50分未満の音声では gemini-transcribe-1 先頭・3.5-transcribe 4位の6段階順序になること"""
         order = gemini_asr.GEMINI_ASR_FALLBACK_ORDER
         build_fn = gemini_asr.build_asr_candidate_models
         expected = [
+            "gemini-transcribe-1",
             "gemini-3.8-flash",
             "gemini-3.6-flash",
             "gemini-3.5-transcribe",
@@ -31,21 +32,22 @@ class TestGeminiModelsPriority(unittest.TestCase):
             "gemini-3.1-flash-lite",
         ]
         self.assertEqual(order, expected)
-        self.assertEqual(build_fn("gemini-3.8-flash", duration_sec=1500.0), expected)
+        self.assertEqual(build_fn("gemini-transcribe-1", duration_sec=1500.0), expected)
         self.assertNotIn("gemini-3.5-flash", expected)
 
     def test_asr_fallback_order_50_minutes_or_more(self):
-        """50分(3000秒)以上または長さ不明の音声では gemini-3.5-transcribe が除外されること"""
+        """50分(3000秒)以上または長さ不明の音声では gemini-3.5-transcribe のみ除外され、gemini-transcribe-1 は維持されること"""
         build_fn = gemini_asr.build_asr_candidate_models
         expected_long = [
+            "gemini-transcribe-1",
             "gemini-3.8-flash",
             "gemini-3.6-flash",
             "gemini-3.5-flash-lite",
             "gemini-3.1-flash-lite",
         ]
-        self.assertEqual(build_fn("gemini-3.8-flash", duration_sec=3000.0), expected_long)
-        self.assertEqual(build_fn("gemini-3.8-flash", duration_sec=5400.0), expected_long)
-        self.assertEqual(build_fn("gemini-3.8-flash", duration_sec=None), expected_long)
+        self.assertEqual(build_fn("gemini-transcribe-1", duration_sec=3000.0), expected_long)
+        self.assertEqual(build_fn("gemini-transcribe-1", duration_sec=5400.0), expected_long)
+        self.assertEqual(build_fn("gemini-transcribe-1", duration_sec=None), expected_long)
         # ユーザーが長尺で 3.5-transcribe を指定しても先頭・フォールバックからスキップされる
         self.assertEqual(build_fn("gemini-3.5-transcribe", duration_sec=3600.0), expected_long)
 
@@ -92,6 +94,8 @@ class TestGeminiModelsPriority(unittest.TestCase):
         get_min = gemini_asr.get_chunk_minutes_for_model
 
         # 一人語り (is_monologue=True)
+        self.assertIsNone(get_min("gemini-transcribe-1", True))
+        self.assertIsNone(get_min("models/gemini-transcribe-1", True))
         self.assertEqual(get_min("gemini-3.5-transcribe", True), 45)
         self.assertEqual(get_min("models/gemini-3.5-transcribe", True), 45)
         self.assertEqual(get_min("gemini-3.6-flash", True), 25)
@@ -100,7 +104,9 @@ class TestGeminiModelsPriority(unittest.TestCase):
         self.assertEqual(get_min("gemini-3.1-flash-lite", True), 25)
         self.assertEqual(get_min("unknown-future-model", True), 25)
 
-        # 複数人対談 (is_monologue=False) -> 全モデル 15分
+        # 複数人対談 (is_monologue=False) -> gemini-transcribe-1 は 14分、その他は 15分
+        self.assertEqual(get_min("gemini-transcribe-1", False), 14)
+        self.assertEqual(get_min("models/gemini-transcribe-1", False), 14)
         for model in (
             "gemini-3.5-transcribe",
             "gemini-3.6-flash",
@@ -113,6 +119,11 @@ class TestGeminiModelsPriority(unittest.TestCase):
     def test_needs_fallback_resplit(self):
         """フォールバック先モデルの上限超過時にサブ分割が必要と判定されるか検証"""
         needs_resplit = gemini_asr.needs_fallback_resplit
+
+        # gemini-transcribe-1: 一人語りは分割なし、対談は 14分（+3分マージン=17分超で再分割）
+        self.assertFalse(needs_resplit("gemini-transcribe-1", 5400.0, True))
+        self.assertTrue(needs_resplit("gemini-transcribe-1", 1080.0, False))
+        self.assertFalse(needs_resplit("gemini-transcribe-1", 960.0, False))
 
         # 一人語り 45分 (2700秒): 3.6/3.8 は再分割必要, 3.5-transcribe は不要
         self.assertTrue(needs_resplit("gemini-3.6-flash", 2700.0, True))

@@ -15,7 +15,7 @@
 | Track ID | 構想テーマ | 主な対象・内容 | 到達成果・期待価値 | 優先度 | ステータス |
 |:---:|:---|:---|:---|:---:|:---:|
 | **Track [Local-File-Matching]** | **ローカル実態スキャン & Unicode正規化照合**<br>(状態判定整合・高速化) | **NFD/NFC/NFKC差異・全角記号・プレフィックス違いを吸収する一括ファイルインデックス & アーカイブ統合**<br>`build_local_output_index` / `canonical_filename_key` による `Output/` 実態照合、`find_output_file` 拡張、タブ3 NFD分裂・検索不具合解消 | **ローカル音声/要約有無の100%実態一致（けんすうスピーク 12/12・11/11 全件検出）、一覧表示高速化、アーカイブ検索改善** | 最高 | **完了 (Drop 20)** |
-| **Track [Model-Optimization]** | **Gemini モデル優先順位・フォールバック・チャンク最適化**<br>(精度・耐負荷・クォータ最適化) | **3.8-flash 第一選択化・3.5-flash 除外・モデル別動的チャンク分割 (transcribe=45分 / 3.6等=25分)・503指数バックオフ**<br>ASR 5段階順序、モデル別分割分数（`3.5-transcribe` 一人語り45分 / `3.6-flash` 等25分 / 対談15分）とフォールバック時サブ分割ガード実装 | **文字起こし精度向上、長尺推論時 HTTP 503 回避、短尺/大量処理のクォータ最適化** | 最高 | **完了 (Drop 18, Drop 19)** |
+| **Track [Model-Optimization]** | **Gemini モデル優先順位・フォールバック・チャンク最適化**<br>(精度・耐負荷・クォータ最適化) | **gemini-transcribe-1 第一選択化・3.5-flash 除外・モデル別動的チャンク分割・503指数バックオフ**<br>ASR 6段階順序（`gemini-transcribe-1` 先頭）、一人語り（`gemini-transcribe-1`: 分割なし / `3.5-transcribe`: 45分 / `3.6-flash` 等: 25分）、対談（`gemini-transcribe-1`: 14分 / 他: 15分）とフォールバック時サブ分割ガード実装 | **文字起こし専用長尺モデル利用、HTTP 503 回避、クォータ最適化** | 最高 | **完了 (Drop 18, Drop 19, Drop 29)** |
 | **Track [Design-Harness]** | **統合デザインハーネス準拠**<br>(UI標準化・品質ゲート) | **Light Slate & Blue テーマ設定 & CSS外部分離 & 1行ステータスバー & NFKC正規化 & 品質テスト**<br>`.streamlit/config.toml` / `styles.css` 導入、テーブル直上1行ステータスバー配置、NFKC・` ` クレンジング、`BAN-01/03/09` 是正、スモークテスト整備 | **全プロジェクト横断のデザイン一貫性、文字表記揺れ根絶、品質ゲートの自動化** | 高 | **完了 (Drop 17)** |
 | **Track [Server-Orchestration]** | **ポート競合回避 & 既存サーバー再利用**<br>(起動管理・連携) | **Start.bat のポート自動検出 & 既存稼働サーバー再利用 & プロセス/ポート状態記録**<br>`ports.json` 連携、8005/8055 フォールバック、二重起動時のブラウザ再利用、`.server_port` / `.server_pid` 記録と自動クリーンアップ | **ポート競合エラー撲滅、二重起動防止、Orchestration完全準拠** | 最高 | **完了 (Drop 16)** |
 | **Track [UX-Unification]** | **エピソード一覧の表形式統合 & 状態確認**<br>(タブ集約・操作性刷新) | **3タブ（最新・個別・一括）の単一テーブル統合 & 音声・要約ステータス確認 & 音声DLのみ/要約実行機能**<br>エピソード一覧を表形式で可視化、音声/要約の処理状況表示、チェックボックス選択による音声DLのみ・要約実行の一元化 | **タブ行き来の解消、直感的なステータス把握、操作性の大幅向上** | 最高 | **完了 (Drop 14)** |
@@ -314,7 +314,8 @@ Streamlit UI の再描画時における大容量 MP3 バイナリの全量読�
 | **Drop 25** | **監査対応・環境整備**<br>(前回完了) | **`soundfile`(LGPL)排除・依存関係固定/ロック化・`.gitignore` `.env` 除外**<br>`Source/haas.py` の `load_audio()` を `scipy.io.wavfile` へ置換、`requirements.txt` から未使用（`google-generativeai`, `requests`）および `soundfile` を除外し直接依存 8 件を固定、`requirements-lock.txt`（55パッケージ）と `.env.example` を追加 | **LGPL (`libsndfile`) 推移依存の解消、依存バージョン再現性確保、`.env` 誤コミット防止** | 完了 |
 | **Drop 26** | **リファクタリング・性能・整合性**<br>(前回完了) | **Phase 1: MP3 オンデマンド読込・SHA-256 ストリーミング・Whisper キャッシュ・複数 GUID 履歴**<br>`res_dl_mp3`/`arc_dl_mp3` をチェックボックス ON 時読込へ変更、`compute_file_sha256()`（1MB チャンク）導入、`get_cached_whisper_model()` の `@st.cache_resource` 化、`processed_guids.json` の複数保持・旧形式正規化・アトミック書き込み | **再描画時メモリ全量読込回避、Whisper 再ロード回避、過去回要約時の履歴上書き防止（テスト 43+1 件 PASS）** | 完了 |
 | **Drop 27** | **リファクタリング・設計刷新**<br>(前回完了) | **Phase 2: `app.py` 責務分離（4モジュール抽出） & CLI 共通化**<br>`Source/output_store.py`, `Source/state_store.py`, `Source/gemini_asr.py`, `Source/pipeline.py` を新設し進捗通知を `reporter` 抽象化。`download_and_summarize.py` を共通モジュール参照の薄い CLI（`--asr`/`--gemini-model`/`--monologue`/`--llm` 対応）へ統合し、テストを直接 import 化 | **`app.py` 1,976→826行（-58.2%）、CLI 244→113行（-53.7%）、テスト 46+1 件 PASS** | 完了 |
-| **Drop 28** | **リファクタリング・コア整理**<br>(最新完了) | **Phase 3: コアモジュール 3 分割・重複レガシー削除・テスト配置統一**<br>`Source/download_and_summarize_podcast.py` を `media_utils.py` / `llm_clients.py` / `summarizer.py` へ分割（後方互換ファサード維持）、未使用 3 スクリプト削除、`test_gemini_api.py` を `tests/` 配下へ統合 | **1,001→257行（-74.3%）、レガシー 3 件削除、テスト 50 件一括 PASS** | 完了 |
+| **Drop 28** | **リファクタリング・コア整理**<br>(前回完了) | **Phase 3: コアモジュール 3 分割・重複レガシー削除・テスト配置統一**<br>`Source/download_and_summarize_podcast.py` を `media_utils.py` / `llm_clients.py` / `summarizer.py` へ分割（後方互換ファサード維持）、未使用 3 スクリプト削除、`test_gemini_api.py` を `tests/` 配下へ統合 | **1,001→257行（-74.3%）、レガシー 3 件削除、テスト 50 件一括 PASS** | 完了 |
+| **Drop 29** | **AIモデル追加・設定更新**<br>(最新完了) | **`gemini-transcribe-1`（Gemini Transcribe 1）を ASR 第一選択として追加**<br>6段階フォールバック先頭に配置。分割ルールは一人語り「分割なし」・対談「14分」に設定（要約 LLM には非追加） | **入力 1,048,576 / 出力 262,144 対応の文字起こし専用モデルを既定化、テスト 51 件 PASS** | 完了 |
 
 ---
 
@@ -581,4 +582,13 @@ Phase 1〜3 リファクタリング計画の Phase 1 として、`Track [Perfor
   1. **機能別 3 分割（後方互換維持）**: `Source/download_and_summarize_podcast.py` を `1,001` 行 → `257` 行（-744 行、-74.3%）へ整理し、`Source/media_utils.py`（253行）、`Source/llm_clients.py`（209行）、`Source/summarizer.py`（411行）へ一方向依存で分割。ファサードから全公開シンボルを再エクスポートし既存 import 互換を維持。
   2. **重複レガシースクリプト削除**: 他ファイルからの参照がない `download_pocketcasts_mp3.py`、`transcribe_mp3.py`、`transcribe_with_faster_whisper.py` を削除。
   3. **テスト配置統一 & 検証結果**: ルート直下の `test_gemini_api.py` を `tests/test_gemini_api.py` へ統合し、`tests/test_phase3_modularization.py`（3 テスト）を追加。`python -m unittest discover tests -v` で **50 テスト**（4.806s、終了コード `0`）を一括実行・全件合格確認。
+
+### 【Drop 29】`gemini-transcribe-1`（Gemini Transcribe 1）を ASR 第一選択に追加
+`v1beta/models` で確認済みの公式モデル `gemini-transcribe-1`（入力 `1,048,576` / 出力 `262,144`、`generateContent` 対応）を文字起こし用 ASR モデルの第一選択として追加。要約用 LLM（`Source/llm_clients.py`）には含めない。
+
+- **実装ファイル**: `Source/gemini_asr.py`, `Source/pipeline.py`, `download_and_summarize.py`, `app.py`, `tests/test_gemini_models.py`, `AGENTS.md`, `Drops.md`
+- **成果**:
+  1. **ASR 6 段階フォールバック順序**: `gemini-transcribe-1` ➔ `gemini-3.8-flash` ➔ `gemini-3.6-flash` ➔ `gemini-3.5-transcribe`（50分未満限定） ➔ `gemini-3.5-flash-lite` ➔ `gemini-3.1-flash-lite`。
+  2. **モデル別分割設定**: `gemini-transcribe-1` は一人語り時「分割なし」（`None`）、話者分離あり（対談）時「14分」に設定。`needs_fallback_resplit()` は `None`（分割なし）を正しく処理し、他モデルへのフォールバック時は既存の再分割ガードで 25 分 / 15 分等へ自動再分割。
+  3. **既定値・UI 更新**: `app.py` サイドバーのデフォルト（`index=0`）、`Source/pipeline.py`、`download_and_summarize.py` の `--gemini-model` デフォルトを `gemini-transcribe-1` へ更新。
 

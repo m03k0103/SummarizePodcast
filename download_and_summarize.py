@@ -32,7 +32,7 @@ def main() -> int:
     parser.add_argument("--force", action="store_true", help="差分チェックをスキップして強制的に最新エピソードを再処理")
     parser.add_argument("--model", default="tiny", help="Whisper モデルサイズ (tiny, base, small, medium, large)")
     parser.add_argument("--asr", choices=["whisper", "gemini", "haas"], default="whisper", help="文字起こしエンジン")
-    parser.add_argument("--gemini-model", default="gemini-3.8-flash", help="Gemini 文字起こしモデル名")
+    parser.add_argument("--gemini-model", default="gemini-transcribe-1", help="Gemini 文字起こしモデル名")
     parser.add_argument("--monologue", action="store_true", help="単独出演（一人語り）モードで文字起こし")
     parser.add_argument(
         "--llm",
