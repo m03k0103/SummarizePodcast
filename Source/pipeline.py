@@ -131,14 +131,21 @@ def transcribe_with_haas(
     if not parts:
         return ""
     rep.progress(0.0, text="Haas で日本語音声を認識中...")
-    texts = []
+    segments_out: list[dict] = []
+    offset_samples = 0
     try:
         for index, part in enumerate(parts, 1):
-            texts.append(model.transcribe([part])[0])
+            start_sec = offset_samples / 16000.0
+            part_text = model.transcribe([part])[0]
+            if part_text and part_text.strip():
+                segments_out.append({"start": start_sec, "text": part_text.strip()})
+            offset_samples += len(part)
             rep.progress(index / len(parts), text=f"Haas 文字起こし: {index}/{len(parts)} パート")
     finally:
         rep.progress_done()
-    return "".join(texts)
+    if not segments_out:
+        return ""
+    return normalize_transcript_style(format_whisper_segments(segments_out), is_monologue=True)
 
 
 def is_japanese_podcast(

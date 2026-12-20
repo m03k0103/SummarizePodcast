@@ -226,13 +226,13 @@ def build_chunk_prompt(
             "1. 【最重要：一人語り・自然な段落書き起こし】\n"
             "   - 本音声は単独パーソナリティによる一人語り・独白ポッドキャストです。\n"
             "   - 【話者分離・話者ラベルの付与は不要です】。[話者1] や [話者2]、出演者名などの話者ラベルは一切付与しないでください。\n"
-            "   - 段落や話題の区切りごとに、行頭にタイムスタンプを付与し `[MM:SS] 発言内容...` のフォーマットで自然な文章として書き起こしてください。\n"
+            "   - 段落や話題の区切り（目安: 30〜60秒ごと、または話の切れ目）で、行頭にタイムスタンプを付与し `[MM:SS] 発言内容...` のフォーマットで自然な文章として書き起こしてください。全体を1行にまとめないでください。\n"
             "     （例: `[00:00] みなさんこんにちは。今日は〇〇について話します。`、`[00:45] さて、次の話題ですが...`）\n"
             "   - 存在しない別人の相槌や発言を捏造・幻覚（ハルシネーション）しないでください。\n"
-            "2. おおよそのタイムスタンプ（例: [00:15]）を話題や段落の区切りごとに付与してください（この音声区間の開始位置からの相対時間で記述してください）。\n"
+            "2. 冒頭（`[00:00]` 等）および各段落の先頭にタイムスタンプ（例: `[00:15]`）を必ず付与してください（この音声区間の開始位置からの相対時間で記述してください）。\n"
             "3. 発言内容を要約・省略せず、忠実に漏れなく書き起こしてください。\n"
             "4. 【リピートループ禁止】同一単語やフレーズの異常な繰り返し（リピートループ・幻覚）は絶対に避けてください。言い淀みは自然に整形してください。\n"
-            "5. 【出力フォーマット統一】各発言（または各段落）の間には必ず 1 行の空行を入れてください。前置き文（例: 『以下が文字起こしです』）や Markdown のコードブロック（```）は出力せず、本文のみを出力してください。\n"
+            "5. 【出力フォーマット統一】各段落の間には必ず 1 行の空行（改行 2 つ）を入れてください。前置き文（例: 『以下が文字起こしです』）や Markdown のコードブロック（```）は出力せず、本文のみを出力してください。\n"
         )
         return prompt
 
@@ -375,50 +375,245 @@ def normalize_transcript_style(text: str, is_monologue: bool = False) -> str:
         line = re.sub(r":\*\*\s*", ": ", line)
         line = re.sub(r"\s+", " ", line).strip()
 
-        m1 = pat_ts_spk.match(line)
-        if m1:
-            ts, spk, body = m1.group(1), m1.group(2), m1.group(3).strip()
-            ts_tok = _format_ts_token(ts)
-            if is_monologue:
-                normalized_lines.append(f"{ts_tok} {body}".strip())
-            else:
-                normalized_lines.append(f"{ts_tok} {_format_speaker_label(spk)}: {body}".strip())
-            continue
+        # 1行内に複数の [MM:SS] が連結されている場合はブロック分割（逆順 [話者X]: [MM:SS] は保護）
+        if pat_spk_ts.match(line):
+            sub_lines = [line]
+        else:
+            sub_lines = [
+                part.strip()
+                for part in re.split(r"(?<=\S)\s*(?=\[\d{1,2}:\d{2}(?::\d{2})?\])", line)
+                if part.strip()
+            ]
 
-        m2 = pat_spk_ts.match(line)
-        if m2:
-            spk, ts, body = m2.group(1), m2.group(2), m2.group(3).strip()
-            ts_tok = _format_ts_token(ts)
-            if is_monologue:
-                normalized_lines.append(f"{ts_tok} {body}".strip())
-            else:
-                normalized_lines.append(f"{ts_tok} {_format_speaker_label(spk)}: {body}".strip())
-            continue
+        for sub_line in sub_lines:
+            m1 = pat_ts_spk.match(sub_line)
+            if m1:
+                ts, spk, body = m1.group(1), m1.group(2), m1.group(3).strip()
+                ts_tok = _format_ts_token(ts)
+                if is_monologue:
+                    normalized_lines.append(f"{ts_tok} {body}".strip())
+                else:
+                    normalized_lines.append(f"{ts_tok} {_format_speaker_label(spk)}: {body}".strip())
+                continue
 
-        if not is_monologue:
-            m3 = pat_ts_named.match(line)
+            m2 = pat_spk_ts.match(sub_line)
+            if m2:
+                spk, ts, body = m2.group(1), m2.group(2), m2.group(3).strip()
+                ts_tok = _format_ts_token(ts)
+                if is_monologue:
+                    normalized_lines.append(f"{ts_tok} {body}".strip())
+                else:
+                    normalized_lines.append(f"{ts_tok} {_format_speaker_label(spk)}: {body}".strip())
+                continue
+
+            m3 = pat_ts_named.match(sub_line)
             if m3:
                 ts, name, body = m3.group(1), m3.group(2).strip(), m3.group(3).strip()
-                normalized_lines.append(f"{_format_ts_token(ts)} [{name}]: {body}".strip())
+                ts_tok = _format_ts_token(ts)
+                if is_monologue:
+                    normalized_lines.append(f"{ts_tok} {body}".strip())
+                else:
+                    normalized_lines.append(f"{ts_tok} [{name}]: {body}".strip())
                 continue
 
-        m4 = pat_ts_only.match(line)
-        if m4:
-            ts, body = m4.group(1), m4.group(2).strip()
-            normalized_lines.append(f"{_format_ts_token(ts)} {body}".strip())
-            continue
-
-        if not is_monologue:
-            m5 = pat_spk_only.match(line)
-            if m5:
-                spk, body = m5.group(1), m5.group(2).strip()
-                normalized_lines.append(f"{_format_speaker_label(spk)}: {body}".strip())
+            m4 = pat_ts_only.match(sub_line)
+            if m4:
+                ts, body = m4.group(1), m4.group(2).strip()
+                normalized_lines.append(f"{_format_ts_token(ts)} {body}".strip())
                 continue
 
-        # タイムスタンプ・話者ラベル無しの生テキスト行（捏造せず本文のみ保持）
-        normalized_lines.append(line)
+            if not is_monologue:
+                m5 = pat_spk_only.match(sub_line)
+                if m5:
+                    spk, body = m5.group(1), m5.group(2).strip()
+                    normalized_lines.append(f"{_format_speaker_label(spk)}: {body}".strip())
+                    continue
+
+            # タイムスタンプ・話者ラベル無しの生テキスト行（捏造せず本文のみ保持）
+            normalized_lines.append(sub_line)
 
     return "\n\n".join(normalized_lines)
+
+
+def _parse_offset_seconds(val) -> float | None:
+    """Interactions API のオフセット表現 ('12.340s' / 数値 / {'seconds','nanos'}) を秒数 float へ変換"""
+    if val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return max(0.0, float(val))
+    if isinstance(val, str):
+        s = val.strip().rstrip("s")
+        try:
+            return max(0.0, float(s))
+        except ValueError:
+            return None
+    if isinstance(val, dict):
+        secs = val.get("seconds", 0) or 0
+        nanos = val.get("nanos", 0) or 0
+        try:
+            return max(0.0, float(secs) + float(nanos) / 1_000_000_000.0)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _format_seconds_to_ts(seconds: float) -> str:
+    """秒数を [MM:SS] または [HH:MM:SS] へ整形"""
+    total_sec = max(0, int(seconds))
+    nm, ns = divmod(total_sec, 60)
+    nh, nm = divmod(nm, 60)
+    if nh > 0:
+        return f"[{nh:02d}:{nm:02d}:{ns:02d}]"
+    return f"[{nm:02d}:{ns:02d}]"
+
+
+def _normalize_diarization_speaker(raw_speaker) -> str:
+    """'spk:0' / 'speaker_0' / '0' 等の話者 ID を [話者X] 形式へ統一"""
+    if raw_speaker is None:
+        return ""
+    s = str(raw_speaker).strip()
+    if not s:
+        return ""
+    m = re.match(r"^(?:spk|speaker)[:_\-\s]*(\d+)$", s, re.IGNORECASE)
+    if m:
+        num = int(m.group(1))
+        return f"[話者{num + 1}]"
+    if s.isdigit():
+        return f"[話者{int(s) + 1}]"
+    return _format_speaker_label(s)
+
+
+def format_transcribe_annotations(
+    full_text: str,
+    annotations: list[dict],
+    is_monologue: bool = False,
+    paragraph_min_sec: float = 35.0,
+    paragraph_max_sec: float = 65.0,
+    silence_gap_sec: float = 2.0,
+) -> str:
+    """
+    gemini-transcribe-1（Interactions API）の annotations（UTF-8 バイトオフセット + タイムスタンプ + 話者）
+    から、冒頭 [MM:SS] 付与・改行2つ (\\n\\n) 区切りの段落テキストを生成する。
+    """
+    if not annotations:
+        return normalize_transcript_style(full_text, is_monologue=is_monologue)
+
+    raw_bytes = full_text.encode("utf-8") if full_text else b""
+    sentence_end_chars = ("。", "！", "？", ".", "!", "?", "」", "』", ")")
+
+    def _to_int(value) -> int | None:
+        if value is None:
+            return None
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return None
+
+    blocks: list[str] = []
+    cur_parts: list[str] = []
+    cur_start_sec: float | None = None
+    cur_speaker = ""
+    prev_end_sec: float | None = None
+    prev_end_byte = 0
+    used_byte_offsets = False
+
+    def _flush() -> None:
+        nonlocal cur_parts, cur_start_sec, cur_speaker
+        text_body = "".join(cur_parts).strip()
+        if not text_body:
+            cur_parts = []
+            cur_start_sec = None
+            return
+        ts_tok = _format_seconds_to_ts(cur_start_sec if cur_start_sec is not None else 0.0)
+        if not is_monologue and cur_speaker:
+            blocks.append(f"{ts_tok} {cur_speaker}: {text_body}")
+        else:
+            blocks.append(f"{ts_tok} {text_body}")
+        cur_parts = []
+        cur_start_sec = None
+
+    for ann in annotations:
+        if not isinstance(ann, dict):
+            continue
+        start_byte = _to_int(ann.get("start_index"))
+        end_byte = _to_int(ann.get("end_index"))
+        start_sec = _parse_offset_seconds(ann.get("start_offset"))
+        end_sec = _parse_offset_seconds(ann.get("end_offset"))
+        speaker_tok = _normalize_diarization_speaker(ann.get("speaker")) if not is_monologue else ""
+
+        gap_text = ""
+        if (
+            raw_bytes
+            and start_byte is not None
+            and end_byte is not None
+            and 0 <= start_byte <= end_byte <= len(raw_bytes)
+        ):
+            used_byte_offsets = True
+            if start_byte > prev_end_byte:
+                gap_text = raw_bytes[prev_end_byte:start_byte].decode("utf-8", errors="ignore")
+            word_text = raw_bytes[start_byte:end_byte].decode("utf-8", errors="ignore")
+            prev_end_byte = max(prev_end_byte, end_byte)
+        else:
+            word_text = str(ann.get("text", "") or "")
+
+        if not word_text and not gap_text:
+            continue
+
+        should_break = False
+        if cur_parts:
+            if not is_monologue and speaker_tok and cur_speaker and speaker_tok != cur_speaker:
+                should_break = True
+            elif is_monologue:
+                elapsed = (
+                    (start_sec - cur_start_sec)
+                    if (start_sec is not None and cur_start_sec is not None)
+                    else 0.0
+                )
+                gap_sec = (
+                    (start_sec - prev_end_sec)
+                    if (start_sec is not None and prev_end_sec is not None)
+                    else 0.0
+                )
+                joined_tail = ("".join(cur_parts) + gap_text).rstrip()
+                if gap_sec >= silence_gap_sec:
+                    should_break = True
+                elif elapsed >= paragraph_min_sec and joined_tail.endswith(sentence_end_chars):
+                    should_break = True
+                elif elapsed >= paragraph_max_sec:
+                    should_break = True
+
+        if should_break:
+            # 直前ブロック末尾に句読点のみが付随する隙間バイト列を移動
+            m_punct = re.match(r"^([。！？、,.!?」』)]+)(.*)$", gap_text, re.DOTALL)
+            if m_punct:
+                cur_parts.append(m_punct.group(1))
+                gap_text = m_punct.group(2)
+            _flush()
+            gap_text = gap_text.lstrip()
+
+        if not cur_parts:
+            cur_start_sec = start_sec if start_sec is not None else (prev_end_sec if prev_end_sec is not None else 0.0)
+            cur_speaker = speaker_tok
+        elif speaker_tok and not cur_speaker:
+            cur_speaker = speaker_tok
+
+        if gap_text:
+            cur_parts.append(gap_text)
+        cur_parts.append(word_text)
+        if end_sec is not None:
+            prev_end_sec = end_sec
+        elif start_sec is not None:
+            prev_end_sec = start_sec
+
+    if used_byte_offsets and raw_bytes and prev_end_byte < len(raw_bytes):
+        tail_text = raw_bytes[prev_end_byte:].decode("utf-8", errors="ignore")
+        if tail_text:
+            cur_parts.append(tail_text)
+    _flush()
+
+    if not blocks:
+        return normalize_transcript_style(full_text, is_monologue=is_monologue)
+    return normalize_transcript_style("\n\n".join(blocks), is_monologue=is_monologue)
 
 
 def format_whisper_segments(segments: list[dict]) -> str:

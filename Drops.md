@@ -591,4 +591,5 @@ Phase 1〜3 リファクタリング計画の Phase 1 として、`Track [Perfor
   1. **ASR 6 段階フォールバック順序**: `gemini-transcribe-1` ➔ `gemini-3.8-flash` ➔ `gemini-3.6-flash` ➔ `gemini-3.5-transcribe`（50分未満限定） ➔ `gemini-3.5-flash-lite` ➔ `gemini-3.1-flash-lite`。
   2. **モデル別分割設定**: `gemini-transcribe-1` は一人語り時「分割なし」（`None`）、話者分離あり（対談）時「14分」に設定。`needs_fallback_resplit()` は `None`（分割なし）を正しく処理し、他モデルへのフォールバック時は既存の再分割ガードで 25 分 / 15 分等へ自動再分割。
   3. **既定値・UI 更新**: `app.py` サイドバーのデフォルト（`index=0`）、`Source/pipeline.py`、`download_and_summarize.py` の `--gemini-model` デフォルトを `gemini-transcribe-1` へ更新。
+  4. **全モデル共通の一人語りスタイル統一（冒頭 `[MM:SS]` + 改行 2 つ `\n\n`）**: `gemini-transcribe-1` は Interactions API（`/v1beta/interactions`、`timestamp_granularities: ["word"]`、対談時は `diarization_mode: "speaker"`）経由で呼び出し、`format_transcribe_annotations()` で UTF-8 バイトオフセットから段落整形。`normalize_transcript_style()`（1行連結タイムスタンプ分割・名前付き話者除去）と `build_chunk_prompt()` を強化し、`transcribe_with_haas()` にもセグメント開始時刻 `[MM:SS]` + `\n\n` 整形を適用。
 

@@ -16,6 +16,7 @@ from audio_chunker import (
     adjust_timestamps,
     build_chunk_prompt,
     extract_speaker_profile_and_tail,
+    format_transcribe_annotations,
     get_audio_duration,
     normalize_transcript_style,
     split_audio_into_chunks,
@@ -135,6 +136,72 @@ def build_asr_candidate_models(selected_model: str, duration_sec: float | None =
         if fallback not in candidates:
             candidates.append(fallback)
     return candidates
+
+
+def _build_interactions_request_body(file_uri: str, is_monologue: bool) -> dict:
+    """gemini-transcribe-1 用 Interactions API リクエストボディを構築"""
+    mode_cfg: dict = {
+        "type": "verbatim",
+        "timestamp_granularities": ["word"],
+    }
+    if not is_monologue:
+        mode_cfg["diarization_mode"] = "speaker"
+    return {
+        "model": "gemini-transcribe-1",
+        "input": [
+            {
+                "type": "audio",
+                "uri": file_uri,
+                "mime_type": "audio/mp3",
+            }
+        ],
+        "generation_config": {
+            "transcription_config": {
+                "mode": mode_cfg,
+            }
+        },
+        "store": False,
+    }
+
+
+def _extract_interactions_transcript_and_annotations(resp: dict) -> tuple[str, list[dict]]:
+    """Interactions API レスポンス（outputs / steps 形式）から全文テキストとアノテーションを抽出"""
+    text_parts: list[str] = []
+    annotations: list[dict] = []
+
+    outputs = resp.get("outputs")
+    if isinstance(outputs, list):
+        for item in outputs:
+            if not isinstance(item, dict):
+                continue
+            if item.get("text"):
+                text_parts.append(str(item["text"]))
+            anns = item.get("annotations")
+            if isinstance(anns, list):
+                annotations.extend(a for a in anns if isinstance(a, dict))
+
+    if not text_parts:
+        steps = resp.get("steps")
+        if isinstance(steps, list):
+            for step in steps:
+                if not isinstance(step, dict):
+                    continue
+                contents = step.get("content")
+                if not isinstance(contents, list):
+                    continue
+                for content_item in contents:
+                    if not isinstance(content_item, dict):
+                        continue
+                    if content_item.get("text"):
+                        text_parts.append(str(content_item["text"]))
+                    anns = content_item.get("annotations")
+                    if isinstance(anns, list):
+                        annotations.extend(a for a in anns if isinstance(a, dict))
+
+    full_text = "".join(text_parts).strip()
+    if not full_text and resp.get("output_text"):
+        full_text = str(resp["output_text"]).strip()
+    return full_text, annotations
 
 
 def _transcribe_single_audio_file_with_gemini(
@@ -258,10 +325,17 @@ def _transcribe_single_audio_file_with_gemini(
                 return fallback_resplit_fn(try_model, target_chunk_min)
 
             rep.caption(f"{prefix_str}🧠 Gemini ({try_model}) で音声認識と話者分離を実行中...")
-            gen_url = f"https://generativelanguage.googleapis.com/v1beta/models/{try_model}:generateContent"
+            is_interactions = try_model == "gemini-transcribe-1"
+            if is_interactions:
+                gen_url = "https://generativelanguage.googleapis.com/v1beta/interactions"
+                payload_obj = _build_interactions_request_body(file_uri, is_monologue)
+            else:
+                gen_url = f"https://generativelanguage.googleapis.com/v1beta/models/{try_model}:generateContent"
+                payload_obj = req_body
+
             gen_req = urllib.request.Request(
                 gen_url,
-                data=json.dumps(req_body).encode("utf-8"),
+                data=json.dumps(payload_obj).encode("utf-8"),
                 headers={"Content-Type": "application/json", "x-goog-api-key": clean_key},
                 method="POST",
             )
@@ -272,29 +346,46 @@ def _transcribe_single_audio_file_with_gemini(
                     with urllib.request.urlopen(gen_req, timeout=300) as resp:
                         gen_resp = json.loads(resp.read().decode("utf-8"))
 
-                    candidates = gen_resp.get("candidates", [])
-                    if candidates:
-                        cand = candidates[0]
-                        finish_reason = cand.get("finishReason", "UNKNOWN")
-                        parts = cand.get("content", {}).get("parts", [])
-
-                        text_chunks = [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text") and not p.get("thought")]
-                        if not text_chunks:
-                            text_chunks = [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")]
-
-                        full_transcript = "".join(text_chunks).strip()
-
-                        # リピートループ（異常な繰り返し）の検出
+                    if is_interactions:
+                        full_transcript, annotations = _extract_interactions_transcript_and_annotations(gen_resp)
                         has_loop = bool(re.search(r"(.{2,30}?)\1{8,}", full_transcript))
                         if full_transcript and not has_loop:
+                            if annotations:
+                                return format_transcribe_annotations(
+                                    full_transcript,
+                                    annotations,
+                                    is_monologue=is_monologue,
+                                )
                             return normalize_transcript_style(full_transcript, is_monologue=is_monologue)
                         elif has_loop:
                             last_error = f"{try_model}: 異常な繰り返し（ループ）を検出しました"
                         else:
-                            last_error = f"{try_model}: 生成テキストが空でした (finishReason: {finish_reason})"
+                            status_val = gen_resp.get("status", "UNKNOWN")
+                            last_error = f"{try_model}: 生成テキストが空でした (status: {status_val})"
                     else:
-                        prompt_fb = gen_resp.get("promptFeedback", {})
-                        last_error = f"{try_model}: 候補が返されませんでした (promptFeedback: {prompt_fb})"
+                        candidates = gen_resp.get("candidates", [])
+                        if candidates:
+                            cand = candidates[0]
+                            finish_reason = cand.get("finishReason", "UNKNOWN")
+                            parts = cand.get("content", {}).get("parts", [])
+
+                            text_chunks = [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text") and not p.get("thought")]
+                            if not text_chunks:
+                                text_chunks = [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")]
+
+                            full_transcript = "".join(text_chunks).strip()
+
+                            # リピートループ（異常な繰り返し）の検出
+                            has_loop = bool(re.search(r"(.{2,30}?)\1{8,}", full_transcript))
+                            if full_transcript and not has_loop:
+                                return normalize_transcript_style(full_transcript, is_monologue=is_monologue)
+                            elif has_loop:
+                                last_error = f"{try_model}: 異常な繰り返し（ループ）を検出しました"
+                            else:
+                                last_error = f"{try_model}: 生成テキストが空でした (finishReason: {finish_reason})"
+                        else:
+                            prompt_fb = gen_resp.get("promptFeedback", {})
+                            last_error = f"{try_model}: 候補が返されませんでした (promptFeedback: {prompt_fb})"
 
                     rep.caption(f"⚠️ {last_error}。代替モデルへフォールバックします...")
                     break
