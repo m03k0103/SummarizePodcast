@@ -27,3 +27,6 @@ models/
 processed_guids.json
 last_processed_guid.txt
 saved_podcasts.json
+
+# SpannerCG local index cache
+.spannercg/

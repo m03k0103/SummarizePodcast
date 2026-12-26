@@ -43,3 +43,22 @@
      4. **アーカイブ：実装済み一覧（詳細）**
 2. **最新化タイミング**
    - Implementation Plan 作成・実装着手時に対象 Track の着手状態を反映し、main マージ時に成果数値を反映して最新化すること。
+
+---
+
+## 3. コードグラフ（SpannerCG）の活用規約
+
+1. **`spannercg_explore` の優先利用**
+   - `spannercg.json` の `repoId` は `m03k0103/SummarizePodcast`。
+   - コード探索・依存影響確認・編集前調査では、ファイル検索や全文読み込みを繰り返す前に MCP ツール `spannercg_explore` を優先利用すること。
+   - 呼び出し時は `projectPath: "D:\\dev\\SummarizePodcast"` または `repo: "m03k0103/SummarizePodcast"` を指定し、**英語のシンボル名またはファイル名** をクエリに含めること（例: `execute_episode_pipeline transcribe_audio_with_gemini gemini_asr.py`）。
+
+2. **インデックスの同期**
+   - ファイル追加・移動・削除、または大幅なリファクタリングを行った後は `spannercg sync` を実行し、ローカルおよび共有 Spanner Omni のコードグラフを最新化すること。
+
+3. **共有 `spannercg-omni` コンテナの保護と復旧**
+   - WSL2 `Ubuntu` 上の共有コンテナ `spannercg-omni`（`localhost:15000`）は他プロジェクトと共用しているため、停止・削除・再作成を行わないこと。
+   - `spannercg` コマンドが `ECONNREFUSED` で失敗した場合はコンテナを再作成せず、WSL2 のアイドル停止を解除する復旧コマンドを実行してから再確認すること：
+     ```powershell
+     Start-Process wsl -ArgumentList "-d Ubuntu -- sleep infinity" -WindowStyle Hidden
+     ```
